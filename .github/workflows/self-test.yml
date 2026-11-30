@@ -179,6 +179,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DECISION: ${{ needs.review.outputs.decision }}
           SENT: ${{ needs.review.outputs.sent }}
+          # The settle job's own decision, empty when it did not run: a push's superseded, draft or closed skip passes
+          # only when the settle wait made it.
+          SETTLE_DECISION: ${{ needs.review.outputs.settle-decision }}
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}

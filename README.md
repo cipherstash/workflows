@@ -151,11 +151,12 @@ The workflow uses it to get a short-lived token and look up whether the requeste
 
 Both secrets, `CLAUDE_ROUTINE_TOKEN` and `CLAUDE_REVIEW_APP_PRIVATE_KEY`, are required and must be passed explicitly, as the example does.
 
-The workflow has two outputs, for a caller that checks what happened, such as this repository's [self-test](#self-test):
+The workflow has three outputs, for a caller that checks what happened, such as this repository's [self-test](#self-test):
 
 | Output | What it is |
 | --- | --- |
 | `decision` | The final request decision, as JSON, such as `{"decision":"skip","reason":"draft"}`. See [Output](#output). For a Push request, it is the decision after the settle wait, such as `{"decision":"skip","reason":"superseded"}`. |
+| `settle-decision` | The settle job's decision, as JSON, for a Push request the decide job passed on to the settle wait; otherwise empty. A skip in `decision` that matches it was made by the settle wait. |
 | `sent` | `true` only when the routine trigger accepted the review request; otherwise empty. |
 
 ### What a run shows

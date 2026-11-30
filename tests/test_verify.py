@@ -635,20 +635,38 @@ class GivenNoReviewWasRequested(VerifyTest):
 
 class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
     """A push whose request a newer push superseded during the settle wait, or whose pull request was made a draft or
-    closed then, is not reviewed, by design: the newer push's own run is tested. The self-test's review job runs only
-    for a push to an open, ready pull request, so these skips can only come from the settle wait."""
+    closed then, is not reviewed, by design: the newer push's own run is tested. The final decision alone cannot say
+    which job skipped the push, so the step also reads the settle job's own decision (SETTLE_DECISION), and passes only
+    a skip the settle job made."""
 
     def test_a_superseded_draft_or_closed_skip_passes_without_reading_comments(self):
         for reason in ("superseded", "draft", "closed"):
             with self.subTest(reason=reason):
-                result = self.verify(
-                    EVENT_ACTION="synchronize", SENT="", DECISION=json.dumps({"decision": "skip", "reason": reason})
-                )
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(EVENT_ACTION="synchronize", SENT="", DECISION=skip, SETTLE_DECISION=skip)
                 self.assert_passed(result)
                 self.assertEqual(self.stub.requests, [])
                 self.assertIn(f"Self-test: passed. The push was not reviewed ({reason})", result.summary)
                 notice = f"::notice title=Push not reviewed::The settle wait skipped the push ({reason})"
                 self.assertIn(notice, result.stdout)
+
+    def test_a_draft_closed_or_superseded_skip_that_the_settle_job_did_not_make_fails(self):
+        # The decide job's skip: the settle job did not run, so its output is empty. Or the settle job's decision is
+        # not the final one. Either is a fault in the request decision or the review workflow, not the settle wait.
+        for reason in ("superseded", "draft", "closed"):
+            for settled in ("", "not json", json.dumps({"decision": "skip", "reason": "settle-check-failed"})):
+                with self.subTest(reason=reason, settled=settled):
+                    skip = json.dumps({"decision": "skip", "reason": reason})
+                    result = self.verify(EVENT_ACTION="synchronize", DECISION=skip, SETTLE_DECISION=settled)
+                    self.assert_failed(result, f"decided not to request a review ({reason})")
+                    self.assertEqual(self.stub.requests, [])
+
+    def test_a_draft_or_closed_skip_with_no_settle_decision_given_fails(self):
+        for reason in ("draft", "closed"):
+            with self.subTest(reason=reason):
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(EVENT_ACTION="synchronize", DECISION=skip)
+                self.assert_failed(result, f"decided not to request a review ({reason})")
 
     def test_any_other_skip_of_a_push_still_fails(self):
         for reason in ("settle-check-failed", "not-a-team-member", "bot", "decision-failed"):
