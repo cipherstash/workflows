@@ -167,6 +167,7 @@ A run has up to three jobs:
 `react` holds only `issues: write` and `pull-requests: write`.
 GitHub documents `issues: write` as the permission for adding a reaction to an issue or pull request comment, but on a pull request's comment it refused a token with only that (HTTP 403), so the job also holds `pull-requests: write`.
 Only one `fire` runs per pull request at a time, whichever kind of review request started it: a second waits rather than cancelling the first. If a third arrives while the second is still waiting, GitHub's concurrency rules replace the second with it, and the replaced run sends nothing, and its `fire` job shows as cancelled. This is because the group uses `cancel-in-progress: false`, which keeps only one waiting run. The running one is never cancelled, and the newest request is the one that waits.
+Push requests queue on their own, apart from the other kinds, so a push never replaces or delays a waiting comment command, requested-reviewer request or Ready request. A newer push can still replace a push that is waiting.
 
 ## The request decision
 
