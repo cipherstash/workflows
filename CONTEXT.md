@@ -5,7 +5,7 @@ Reusable GitHub Actions workflows shared by CipherStash repositories, starting w
 ## Language
 
 **Review request**:
-A GitHub event that asks for a Claude review of one pull request: the pull request becoming ready, a comment command, or a requested reviewer.
+A GitHub event that asks for a Claude review of one pull request: the pull request becoming ready, a comment command, a requested reviewer, or a push.
 _Avoid_: trigger, review trigger
 
 **Ready**:
@@ -19,6 +19,10 @@ _Avoid_: mention, slash command
 **Requested reviewer**:
 The review request made by requesting a review from the review agent in a pull request's Reviewers box.
 _Avoid_: assigned reviewer
+
+**Push**:
+The review request made when commits are pushed to a pull request that is ready (not a draft). It asks for a review of the commits pushed, with the whole pull request as context. A caller turns it on by listing the pull request `synchronize` event.
+_Avoid_: sync, update, review on push
 
 **Team member**:
 A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); nobody else can cause a review.
