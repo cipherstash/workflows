@@ -304,15 +304,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    # One request per pull request at a time. A second waits rather than cancelling the first, whose request may already
-    # have started a session; a third replaces the waiting one. This serialises only the fire request, not the review
-    # session it starts, so sessions can overlap.
+    # Two groups per pull request: one for Ready, comment command and requested-reviewer requests, and one for Push
+    # requests. Each group sends one request at a time. A second waits rather than cancelling the first, whose request
+    # may already have started a session; a third replaces the waiting one. This serialises only the fire request, not
+    # the review session it starts, so sessions can overlap.
     # Every kind of review request puts the pull request's number in the same place, so a Ready request and a comment
     # command for one pull request share a group. The group names the calling workflow too (github.workflow is the
     # caller's name), because groups are shared across workflows: in this repository the self-test and the real
     # caller both call this workflow for the same pull request, and without it one could cancel the other's request.
     # A Push request has a group of its own, ending in -push: pushes come often, and in the shared group a push could
     # replace a waiting comment command or requested-reviewer request. A push replaces only another waiting push.
+    # So a Push fire can run at the same time as a fire of another kind for the same pull request. This departs on
+    # purpose from #50, which kept one queue for every kind, so that a push never drops an explicit request.
     concurrency:
       group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}${{ fromJSON(needs.decide.outputs.decision).kind == 'push' && '-push' || '' }}
       cancel-in-progress: false
