@@ -1,6 +1,6 @@
 # Review the commits pushed to a ready pull request
 
-After the first review of a pull request, a new review starts only when someone posts a comment command or requests the review agent. That step is easy to forget after each round of changes. An agent that pushes fixes under the review agent's account cannot ask at all. The workflow ignores the review agent's own comment commands and reviewer requests, so that one review cannot start another. So we added a fourth kind of review request, **Push**, decided in [#50](https://github.com/cipherstash/workflows/issues/50):
+After the first review of a pull request, a new review starts only when someone posts a comment command, requests the review agent, or reopens the pull request or toggles it to draft and back. Pushing new commits starts nothing. Asking for a review is easy to forget after each round of changes. An agent that pushes fixes under the review agent's account cannot ask at all. The workflow ignores the review agent's own comment commands and reviewer requests, so that one review cannot start another. So we added a fourth kind of review request, **Push**, decided in [#50](https://github.com/cipherstash/workflows/issues/50):
 
 - Push reviews only commits pushed to a ready pull request, never to a draft. Drafts stay free for work in progress, and marking a draft ready still makes one Ready review of the whole pull request.
 - Push is opt-in per caller. A repository turns it on by adding the `synchronize` event to its caller. A caller that is not changed keeps today's behaviour.
