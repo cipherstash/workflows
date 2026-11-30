@@ -67,7 +67,9 @@ It is off unless the caller lists the `synchronize` event (see [Turning on Push 
 - Pushes to a draft are never reviewed, so work in progress can be pushed freely. Marking the draft ready still makes a Ready request, which reviews the whole pull request.
 - The request names the commit before the push and the commit after it, and asks for a review of the changes between them, with the whole pull request as context. If the earlier commit is not an ancestor of the later one, as after a force push or a rebase, it asks for a review of the whole pull request instead. It asks to leave out changes that only came from merging the base branch in, such as GitHub's "Update branch" button.
 - A commit is named only when its id is exactly 40 lower-case hex characters. If either is missing or is not, the request asks for a review of the whole pull request.
-- It does not fire at once. It waits for pushes to settle: 5 minutes by default, set by the `settle-minutes` input. Then it reads the pull request once, and sends the request only if the pull request is still open, still ready, and its head is still the commit after the push. Otherwise it skips, with the reason `superseded` (a newer push came), `draft` or `closed`, and the newer push's own request goes on. So a burst of pushes gets one review, of the last push. Each skip ends green, with the reason in the run's summary.
+- It does not fire at once. It waits for pushes to settle: 5 minutes by default, set by the `settle-minutes` input. Then it reads the pull request once, and sends the request only if the pull request is still open, still ready, and its head is still the commit after the push. Otherwise it skips, with the reason `superseded` (a newer push came), `draft` or `closed`, and the newer push's own request goes on, unless that request is itself skipped. So a burst of pushes gets one review, of the last push. Each skip ends green, with the reason in the run's summary.
+- That review names only the last push's commits as the changes to review. Commits from an earlier push in the burst are in the pull request, so the review sees them as context, but it is not asked to review them as changes.
+- A newer push supersedes an earlier one even when the newer push's own request is skipped, for example because a bot made it. Then neither push is reviewed, and both runs end green. To review them, use the comment command.
 - A comment command or a requested reviewer never waits for a Push request, and is never cancelled by one. If both arrive within the wait, the pull request can get two reviews; each names the commit it reviewed.
 - There is no reaction and no instructions.
 
@@ -244,7 +246,7 @@ Exactly one of:
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
 | `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
 | `draft` | The pull request is a draft. Only Ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
-| `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead. Ends green. |
+| `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead, unless it is itself skipped, such as a bot's push. Ends green. |
 | `settle-check-failed` | Push only: after the settle wait, whether the push was superseded could not be checked. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave an answer that is malformed or larger than 1 MiB; or the `settle-minutes` input is not a whole number from 0 to 30; or the `settle` job could not check out or run its step file. The request is not sent, and the run shows an error. |
 | `bot` | The requester is a bot. For Push, the pull request's author or the person who pushed is a bot. No membership lookup is made. |
 | `review-agent` | The requester is the review agent. No membership lookup is made. Ready and Push do not skip this: they review the agent's own pull requests. |
@@ -501,11 +503,11 @@ Every Python step runs from a file in `steps/`, so none keeps its own copy of th
 
 To add a new Python step:
 
-1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_the_lookup_the_report_the_routine_call_and_the_reaction_run_from_files`).
+1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_the_lookup_the_report_the_settle_check_the_routine_call_and_the_reaction_run_from_files`).
 2. In the workflow, give the step an `id`, its file as `STEP_FILE` in its `env`, and a `bash` script that runs the file, or does something safe if the file is missing. If its job has no checkout of this repository yet, copy the `checkout` step from the `fire` job to the start of the job.
 3. Add `tests/test_<step>.py`, running the file with `run_step`, and the `bash` script with `run_step_as_written`.
 
-`tests/test_decision_file.py` checks that each file the workflow runs from its checkout exists in this repository and is included in the checkout of its own job, and that the `decide`, `fire` and `react` jobs check out this repository in the same way. So a renamed file fails the tests rather than every run.
+`tests/test_decision_file.py` checks that each file the workflow runs from its checkout exists in this repository and is included in the checkout of its own job, and that the `decide`, `settle`, `fire` and `react` jobs check out this repository in the same way. So a renamed file fails the tests rather than every run.
 
 ### Linting and type checking
 
