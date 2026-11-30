@@ -429,6 +429,11 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(
             value(".jobs.verify.steps[] | select(.id == \"verify\") | .env.SENT"), "${{ needs.review.outputs.sent }}"
         )
+        # The settle job's own decision, so a push's draft or closed skip passes only when the settle wait made it.
+        self.assertEqual(
+            value(".jobs.verify.steps[] | select(.id == \"verify\") | .env.SETTLE_DECISION"),
+            "${{ needs.review.outputs.settle-decision }}",
+        )
 
     def test_the_verify_step_accepts_a_reply_only_from_the_stub_routines_account(self):
         self.assertEqual(
@@ -447,6 +452,8 @@ class SelfTestWorkflowTest(unittest.TestCase):
             "${{ jobs.settle.outputs.decision || jobs.decide.outputs.decision }}",
         )
         self.assertEqual(_yq(f"{outputs}.sent.value").strip(), "${{ jobs.fire.outputs.sent }}")
+        # The settle job's decision alone, empty when it did not run, so a caller can tell which job made a skip.
+        self.assertEqual(_yq(f'{outputs}."settle-decision".value').strip(), "${{ jobs.settle.outputs.decision }}")
 
     def test_the_only_step_file_is_the_verify_step_and_it_is_checked_out(self):
         self.assertEqual(set(file_steps(SELF_TEST)), {("verify", "verify")})
