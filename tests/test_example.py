@@ -37,6 +37,20 @@ class ExampleCallerTest(unittest.TestCase):
     def test_a_comment_on_a_plain_issue_starts_no_job(self):
         self.assertFalse(runs(comment_event(on_pull_request=False)))
 
+    def test_opening_with_the_review_agent_requested_starts_no_job(self):
+        # The review request for the agent that comes with it starts the one review, at any pin.
+        for requested in (["cipherstash-agent"], ["monalisa", "CipherStash-Agent"]):
+            for draft in (False, True):
+                with self.subTest(requested=requested, draft=draft):
+                    self.assertFalse(runs(event("opened", draft=draft, requested=requested)))
+        self.assertTrue(runs(event("review_requested", reviewer="cipherstash-agent", requested=["cipherstash-agent"])))
+
+    def test_opening_with_other_reviewers_or_marking_ready_with_the_agent_requested_starts_the_job(self):
+        self.assertTrue(runs(event("opened", requested=["monalisa"])))
+        for action in ("reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                self.assertTrue(runs(event(action, requested=["cipherstash-agent"])))
+
     def test_ready_events_start_the_job_and_only_review_requests_for_the_review_agent_do(self):
         self.assertTrue(runs(event("opened")))
         self.assertTrue(runs(event("review_requested", reviewer="cipherstash-agent")))
