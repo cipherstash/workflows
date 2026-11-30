@@ -9,6 +9,7 @@ in the code.
 
 import contextlib
 import http.client
+import json
 import os
 import signal
 import urllib.error
@@ -54,6 +55,34 @@ def output(name: str, value: str) -> None:
     delimiter = f"ghadelim_{uuid.uuid4()}"
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
         file.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+
+
+def text(value: object) -> str:
+    # As jq's string interpolation: a string as it is, anything else as JSON.
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def summary(decision: dict[str, Any], requested: str = "requested") -> str:
+    """The run summary's line for a finished decision: a fire says what was requested (or, with requested, what is
+    happening to the request), and a skip names its reason."""
+    if decision.get("decision") == "fire":
+        pull_request = decision.get("pull_request")
+        number = pull_request.get("number") if isinstance(pull_request, dict) else None
+        line = (
+            f"Claude review: {requested} ({text(decision.get('kind'))}, by @{text(decision.get('requester'))}, "
+            f"pull request #{text(number)})"
+        )
+    else:
+        line = f"Claude review: skipped ({text(decision.get('reason'))})"
+    # One line, whatever the decision holds, so it cannot start a workflow command.
+    return line.replace("\r", " ").replace("\n", " ")
+
+
+def report_summary(line: str) -> None:
+    """Prints the run summary's line and adds it to the job summary."""
+    print(line, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
+        file.write(line + "\n")
 
 
 def redacted(text: str, token: str) -> str:

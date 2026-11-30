@@ -633,6 +633,38 @@ class GivenNoReviewWasRequested(VerifyTest):
                 self.assertEqual(self.stub.requests, [])
 
 
+class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
+    """A push whose request a newer push superseded during the settle wait, or whose pull request was made a draft or
+    closed then, is not reviewed, by design: the newer push's own run is tested. The self-test's review job runs only
+    for a push to an open, ready pull request, so these skips can only come from the settle wait."""
+
+    def test_a_superseded_draft_or_closed_skip_passes_without_reading_comments(self):
+        for reason in ("superseded", "draft", "closed"):
+            with self.subTest(reason=reason):
+                result = self.verify(
+                    EVENT_ACTION="synchronize", SENT="", DECISION=json.dumps({"decision": "skip", "reason": reason})
+                )
+                self.assert_passed(result)
+                self.assertEqual(self.stub.requests, [])
+                self.assertIn(f"Self-test: passed. The push was not reviewed ({reason})", result.summary)
+                notice = f"::notice title=Push not reviewed::The settle wait skipped the push ({reason})"
+                self.assertIn(notice, result.stdout)
+
+    def test_any_other_skip_of_a_push_still_fails(self):
+        for reason in ("settle-check-failed", "not-a-team-member", "bot", "decision-failed"):
+            with self.subTest(reason=reason):
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(EVENT_ACTION="synchronize", DECISION=skip)
+                self.assert_failed(result, f"decided not to request a review ({reason})")
+
+    def test_a_superseded_skip_of_any_other_event_still_fails(self):
+        for action in ("opened", "ready_for_review", "review_requested"):
+            with self.subTest(action=action):
+                skip = json.dumps({"decision": "skip", "reason": "superseded"})
+                result = self.verify(EVENT_ACTION=action, DECISION=skip)
+                self.assert_failed(result, "decided not to request a review (superseded)")
+
+
 class GivenTheRunIsNotKnown(VerifyTest):
     def test_without_the_runs_details_the_step_fails_without_reading_comments(self):
         for name in ("GITHUB_SERVER_URL", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
