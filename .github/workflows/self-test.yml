@@ -8,7 +8,8 @@
 # commit that is running, not a pinned commit), with the stub's trigger id and token. The
 # verify job then fails if the review workflow decided not to request a review, naming the skip reason, if the request
 # was of the wrong kind for the event, or if it was not sent, and otherwise waits a few minutes for the stub's reply
-# naming this run attempt.
+# naming this run attempt. It passes a settle wait of 1 minute, so a run for a push stays quick; a push superseded by
+# a newer push within that minute passes without a reply, because the newer push's own run is tested.
 #
 # A comment command, a new pull request comment whose first line is `@cipherstash-agent review`, runs the test too,
 # and the verify job also checks that the comment got the review workflow's 👀 reaction. A comment always
@@ -146,6 +147,8 @@ jobs:
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_INTEGRATION_TEST_TRIGGER_ID }}
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
+      # A short settle wait, so a run for a push stays quick. Two pushes within a minute still test the superseded skip.
+      settle-minutes: 1
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}
       CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}

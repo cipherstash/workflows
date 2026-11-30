@@ -51,6 +51,8 @@ module = [
     "test_python_steps",
     "test_report",
     "test_self_test",
+    "test_settle",
+    "test_settle_job",
     "test_verify",
 ]
 disallow_untyped_defs = false

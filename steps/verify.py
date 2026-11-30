@@ -2,14 +2,17 @@
 comment command, that the comment got the review workflow's 👀 reaction, then waits for the stub's reply on the pull
 request.
 
-Passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the marker
-`integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`), which the
-review request includes and the stub echoes back. For a comment command, the comment that started the run (COMMENT_ID)
-must also have an `eyes` reaction by REACTION_AUTHOR within REACTION_WAIT_SECONDS. Fails with one error annotation that
-says what went wrong: no account to expect, the review workflow decided not to request a review (naming the skip
-reason), the request was not of the kind the event makes, the request was not sent, the decision is not for the comment
-that started the run, no 👀 reaction came in time, or no reply came within WAIT_SECONDS (saying how many comments were
-read and how many carried the marker and this attempt's link but came from another author).
+A push that the review workflow's settle wait skipped (superseded by a newer push, or its pull request made a draft or
+closed during the wait) passes with a notice and no reply to wait for: the newer push's own run is tested.
+
+Otherwise passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the
+marker `integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`),
+which the review request includes and the stub echoes back. For a comment command, the comment that started the run
+(COMMENT_ID) must also have an `eyes` reaction by REACTION_AUTHOR within REACTION_WAIT_SECONDS. Fails with one error
+annotation that says what went wrong: no account to expect, the review workflow decided not to request a review
+(naming the skip reason), the request was not of the kind the event makes, the request was not sent, the decision is
+not for the comment that started the run, no 👀 reaction came in time, or no reply came within WAIT_SECONDS (saying
+how many comments were read and how many carried the marker and this attempt's link but came from another author).
 
 Inputs, all environment variables: DECISION and SENT (the review workflow's outputs), EVENT_NAME and EVENT_ACTION (the
 event that started the run), COMMENT_ID (the id of the comment that started a comment command's run), REPLY_AUTHOR (the
@@ -61,10 +64,18 @@ KINDS = {
 }
 # HTTP statuses that reading the comments again cannot fix: the token or the pull request is wrong.
 REFUSED = (401, 403, 404)
+# The skips the settle wait makes of a push: a newer push superseded it, or the pull request was made a draft or closed
+# during the wait. The self-test's review job runs only for a push to an open, ready pull request, so for a push these
+# reasons come only from the settle wait. They are the review workflow working as designed, and pass.
+SETTLED = ("superseded", "draft", "closed")
 
 
 class Failed(Exception):
     """The self-test failed; the message says why."""
+
+
+class NotReviewed(Exception):
+    """The settle wait skipped the push, by design, so there is no reply to wait for; the message names the reason."""
 
 
 class Unread(Exception):
@@ -131,6 +142,8 @@ def requested_pull_request(decision: str, sent: str, name: str, action: str) -> 
         raise Failed("The review workflow gave no decision to request a review: see its decide job")
     if value["decision"] == "skip":
         reason = value.get("reason")
+        if expected == "push" and reason in SETTLED:
+            raise NotReviewed(str(reason))
         raise Failed(f"The review workflow decided not to request a review ({reason}): see its decide job")
     kind = value.get("kind")
     if kind != expected:
@@ -378,6 +391,10 @@ try:
         comment = triggering_comment(decision)
         report_reaction(wait_for_reaction(token, comment, reaction_author()), comment)
     report(wait_for_reply(token, number, url, author))
+except NotReviewed as skipped:
+    text = f"The settle wait skipped the push ({skipped}), so it was not reviewed: a newer push's own run is tested"
+    print(f"::notice title=Push not reviewed::{escaped(text)}", flush=True)
+    write_summary(f"Self-test: passed. The push was not reviewed ({skipped}): the settle wait skipped it, by design.\n")
 except Failed as failure:
     error(str(failure))
     sys.exit(1)
