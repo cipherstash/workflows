@@ -56,6 +56,7 @@ KINDS = {
     ("pull_request", "reopened"): "ready",
     ("pull_request", "ready_for_review"): "ready",
     ("pull_request", "review_requested"): "requested-reviewer",
+    ("pull_request", "synchronize"): "push",
     ("issue_comment", "created"): "comment-command",
 }
 # HTTP statuses that reading the comments again cannot fix: the token or the pull request is wrong.

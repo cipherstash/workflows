@@ -180,8 +180,15 @@ class GivenEachKindOfRequest(VerifyTest):
         )
         self.assert_passed(result)
 
+    def test_a_push_request_for_a_synchronize_event_passes(self):
+        reply = f"integration-test: received push request from {RUN_URL}"
+        result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION="synchronize", DECISION=fire_decision("push"))
+        self.assert_passed(result)
+
     def test_a_request_of_another_kind_than_the_event_makes_fails_without_reading_comments(self):
         for action, kind, expected in (
+            ("synchronize", "ready", "push"),
+            ("opened", "push", "ready"),
             ("review_requested", "ready", "requested-reviewer"),
             ("review_requested", "comment-command", "requested-reviewer"),
             ("ready_for_review", "requested-reviewer", "ready"),
@@ -196,7 +203,7 @@ class GivenEachKindOfRequest(VerifyTest):
     def test_an_event_the_self_test_does_not_run_on_fails_without_reading_comments(self):
         for name, action in (
             ("pull_request", ""),
-            ("pull_request", "synchronize"),
+            ("pull_request", "edited"),
             ("pull_request", "review_request_removed"),
             ("pull_request", "created"),
             ("issue_comment", "edited"),
