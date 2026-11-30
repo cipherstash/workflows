@@ -14,6 +14,8 @@
 #    "instructions": "…" or null, "react": true, "text": "…"}
 #   {"decision": "fire", "kind": "requested-reviewer", "requester": "<login>", "pull_request": {…}, "react": false,
 #    "text": "…"}
+#   {"decision": "fire", "kind": "push", "requester": "<login>", "pull_request": {…}, "head_sha": "<commit>" or null,
+#    "react": false, "text": "…"}
 
 def skip($reason): {decision: "skip", reason: $reason};
 
@@ -63,6 +65,11 @@ def request($kind; $requester; $number; $url):
   | .text = "Review pull request #\($number) in \($event_repo): \($url)\n\nKind of review request: \($kind)."
   | if $run_url != null then .text += "\n\nSent by workflow run: \($run_url)" else . end;
 
+# Gates a pull request's author, for Ready and Push: a pull request the review agent opened fires without a lookup,
+# because the agent opens most pull requests and they need review too; anyone else's needs a team member lookup.
+def gate_author($pr; $fire):
+  if is_review_agent($pr.user.login) then $fire else gate($pr.user.login; $fire) end;
+
 # Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. The requester is the
 # author. A pull request the review agent opened is reviewed without a lookup: the agent opens most pull
 # requests, and they need review too.
@@ -80,8 +87,41 @@ def ready:
     elif fork($pr) then skip("fork")
     elif .event.action == "opened" and any($pr.requested_reviewers[]?.login; . as $l | $input | is_review_agent($l))
     then skip("review-agent-requested")
-    elif is_review_agent($pr.user.login) then $fire
-    else gate($pr.user.login; $fire)
+    else gate_author($pr; $fire)
+    end;
+
+# A commit id, as GitHub writes one: exactly 40 lower-case hex characters. Anything else is null, so no other event
+# text can reach the request text through it.
+def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else null end;
+
+# Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action.
+# Its rules, in order: closed, draft, a bot's pull request, a fork (or a deleted fork), a push by a bot, then the same
+# author gate as Ready. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
+# only people with write access can push to a branch in the repository. The request text names the commit before the
+# push and the commit after it, each only when it is a commit id, and asks for a review of the changes between them,
+# with the whole pull request as context; without both, it asks for a review of the whole pull request. The decision
+# carries the commit after the push as head_sha (null when it is not a commit id), so later jobs need not read the
+# event again.
+def push:
+  .event.pull_request as $pr
+  | (.event.before | commit_id) as $before
+  | (.event.after | commit_id) as $after
+  | (
+      request("push"; $pr.user.login; $pr.number; $pr.html_url)
+      | .head_sha = $after
+      | if $before != null and $after != null
+        then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). Review the changes between these two commits, with the whole pull request as context. If \($before) is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
+        else .text += "\n\nCommits pushed: not known. Review the whole pull request."
+        end
+    ) as $fire
+  # A payload with no author is not one this decision can act on, as for Ready.
+  | if $pr.user == null then skip("not-a-review-request")
+    elif $pr.state == "closed" then skip("closed")
+    elif $pr.draft == true then skip("draft")
+    elif $pr.user.type == "Bot" then skip("bot")
+    elif fork($pr) then skip("fork")
+    elif .event.sender.type == "Bot" then skip("bot")
+    else gate_author($pr; $fire)
     end;
 
 # A comment command's first line, ignoring case, is "@<review agent>", whitespace, then "review", followed by
@@ -155,6 +195,8 @@ def requested_reviewer:
 
 if .event_name == "pull_request" and (.event.action | IN("opened", "reopened", "ready_for_review"))
 then ready
+elif .event_name == "pull_request" and .event.action == "synchronize"
+then push
 elif .event_name == "pull_request" and .event.action == "review_requested"
 then requested_reviewer
 elif .event_name == "issue_comment"

@@ -3,7 +3,7 @@
   "review_agent": "cipherstash-agent",
   "membership": null,
   "event": {
-    "action": "synchronize",
+    "action": "labeled",
     "number": 42,
     "pull_request": {
       "number": 42,

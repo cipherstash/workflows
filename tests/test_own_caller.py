@@ -9,6 +9,11 @@ class OwnCallerTest(unittest.TestCase):
     def test_is_the_example_caller_byte_for_byte(self) -> None:
         self.assertEqual(OWN_CALLER.read_bytes(), EXAMPLE.read_bytes())
 
+    def test_the_example_leaves_push_reviews_off(self) -> None:
+        # Push reviews are opt-in: a repository that copies the example gets the same events as before.
+        types = _yq(".on.pull_request.types[]", EXAMPLE).split()
+        self.assertEqual(types, ["opened", "reopened", "ready_for_review", "review_requested"])
+
     def test_pins_the_shared_workflow_by_full_commit(self) -> None:
         uses = _yq(".jobs.review.uses", OWN_CALLER).strip()
         name, _, ref = uses.partition("@")
