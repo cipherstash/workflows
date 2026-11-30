@@ -311,8 +311,10 @@ jobs:
     # command for one pull request share a group. The group names the calling workflow too (github.workflow is the
     # caller's name), because groups are shared across workflows: in this repository the self-test and the real
     # caller both call this workflow for the same pull request, and without it one could cancel the other's request.
+    # A Push request has a group of its own, ending in -push: pushes come often, and in the shared group a push could
+    # replace a waiting comment command or requested-reviewer request. A push replaces only another waiting push.
     concurrency:
-      group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}
+      group: claude-review-${{ github.workflow }}-${{ github.repository }}-${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}${{ fromJSON(needs.decide.outputs.decision).kind == 'push' && '-push' || '' }}
       cancel-in-progress: false
     outputs:
       # "true" only when the routine trigger accepted the request.
