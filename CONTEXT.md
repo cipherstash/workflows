@@ -25,7 +25,7 @@ The review request made when commits are pushed to a pull request that is ready 
 _Avoid_: sync, update, review on push
 
 **Settle wait**:
-The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed.
+The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed. The one review names only the last push's commits as changes; an earlier push's commits are only context. A newer push supersedes even when its own request is skipped, such as a bot's push, so then no push is reviewed.
 _Avoid_: debounce, delay, cooldown
 
 **Team member**:
