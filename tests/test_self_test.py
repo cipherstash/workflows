@@ -383,7 +383,7 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(value(".jobs.verify.if"), "${{ !cancelled() && needs.review.result != 'skipped' }}")
         self.assertEqual(
             value('.jobs.verify.permissions | to_entries | map(.key + "=" + .value) | .[]').split(),
-            ["issues=read"],
+            ["issues=read", "pull-requests=read"],
         )
 
     def test_the_verify_job_is_told_which_event_started_the_run(self):
@@ -424,10 +424,15 @@ class SelfTestWorkflowTest(unittest.TestCase):
 
     def test_the_review_workflow_gives_its_decision_and_whether_it_sent_the_request(self):
         outputs = '.on.workflow_call.outputs'
-        # The final decision: the settle job's for a Push request, which is skipped for every other kind.
+        # The final decision: the settle job's for a Push request, which is skipped for every other kind. A settle job
+        # that ran but left no output, such as one whose runner was lost, gives the settle-check-failed skip, never the
+        # decide job's fire.
         self.assertEqual(
             _yq(f"{outputs}.decision.value").strip(),
-            "${{ jobs.settle.outputs.decision || jobs.decide.outputs.decision }}",
+            "${{ fromJSON(jobs.decide.outputs.decision || '{}').decision == 'fire'"
+            " && fromJSON(jobs.decide.outputs.decision || '{}').kind == 'push'"
+            " && (jobs.settle.outputs.decision || '{\"decision\":\"skip\",\"reason\":\"settle-check-failed\"}')"
+            " || jobs.decide.outputs.decision }}",
         )
         self.assertEqual(_yq(f"{outputs}.sent.value").strip(), "${{ jobs.fire.outputs.sent }}")
         # The settle job's decision alone, empty when it did not run, so a caller can tell which job made a skip.

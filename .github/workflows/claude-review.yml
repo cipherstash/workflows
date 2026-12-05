@@ -62,10 +62,11 @@ on:
     outputs:
       # For a caller that checks what happened, such as this repository's self-test (.github/workflows/self-test.yml).
       # The final decision: for a Push request, the settle job's, and for every other kind, the decide job's. A
-      # skipped job's output is empty.
+      # skipped job's output is empty. A settle job that ran but left no output, such as one whose runner was lost,
+      # gives the settle-check-failed skip, never the decide job's fire.
       decision:
         description: The final request decision, as JSON, such as {"decision":"skip","reason":"draft"}. For a Push request, it is the decision after the settle wait, such as {"decision":"skip","reason":"superseded"}.
-        value: ${{ jobs.settle.outputs.decision || jobs.decide.outputs.decision }}
+        value: ${{ fromJSON(jobs.decide.outputs.decision || '{}').decision == 'fire' && fromJSON(jobs.decide.outputs.decision || '{}').kind == 'push' && (jobs.settle.outputs.decision || '{"decision":"skip","reason":"settle-check-failed"}') || jobs.decide.outputs.decision }}
       # The settle job's own decision, so a caller can tell a skip the settle wait made from one the decide job made.
       settle-decision:
         description: The settle job's decision, as JSON, for a Push request the decide job passed on, such as {"decision":"skip","reason":"superseded"}. Empty when the settle job did not run.

@@ -163,6 +163,12 @@ class DecisionOutputTest(unittest.TestCase):
             with self.subTest(decision=decision):
                 self.assertEqual(self.output(needs(PUSH, "success", decision)), compact(decision))
 
+    def test_it_is_the_settle_check_failed_skip_for_a_push_whose_settle_job_left_no_output(self):
+        # Such as a settle job whose runner was lost: the decide job's fire must not stand, as fire was skipped.
+        context = needs(PUSH, "failure")
+        context["settle"]["outputs"] = {"decision": ""}
+        self.assertEqual(self.output(context), compact(SETTLE_FAILED))
+
     def test_it_is_the_decide_jobs_decision_for_every_other_kind_and_a_skip(self):
         for decision in (READY, COMMENT, REQUESTED, SKIP):
             with self.subTest(decision=decision):

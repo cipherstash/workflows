@@ -154,10 +154,12 @@ jobs:
     if: ${{ !cancelled() && needs.review.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Reads the pull request's comments, and a comment's reactions. This repository is public, so the checkout below
-    # needs no contents permission, as the review workflow's own jobs show.
+    # Reads the pull request's comments, and a comment's reactions, and for a push the settle wait skipped, the pull
+    # request itself. This repository is public, so the checkout below needs no contents permission, as the review
+    # workflow's own jobs show.
     permissions:
       issues: read
+      pull-requests: read
     env:
       # Where the checkout step below puts this repository's step files, as in the review workflow's jobs.
       WORKFLOW_FILES: ${{ github.workspace }}/.cipherstash-workflows
@@ -182,6 +184,10 @@ jobs:
           # The settle job's own decision, empty when it did not run: a push's superseded, draft or closed skip passes
           # only when the settle wait made it.
           SETTLE_DECISION: ${{ needs.review.outputs.settle-decision }}
+          # For a push the settle wait skipped: the pull request to read and the commit after the push, so the step
+          # can check the pull request is in the state the skip names. Empty for other events.
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          PUSHED_COMMIT: ${{ github.event.after }}
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
