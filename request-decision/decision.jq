@@ -98,8 +98,11 @@ def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else nu
 # Its rules, in order: closed, draft, a bot's pull request, a fork (or a deleted fork), a push by a bot, then the same
 # author gate as Ready. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
 # only people with write access can push to a branch in the repository. The request text names the commit before the
-# push and the commit after it, each only when it is a commit id, and asks for a review of the changes between them,
-# with the whole pull request as context; without both, it asks for a review of the whole pull request. The decision
+# push and the commit after it, each only when it is a commit id. It asks for a review of every change not yet reviewed:
+# from the last commit an earlier review covered, or the commit before the push if that is earlier, to the commit after
+# it, with the whole pull request as context. So the commits of a push that was skipped, such as one superseded during
+# the settle wait, are reviewed with the next push. Without both commit ids, or without an earlier review, it asks for a
+# review of the whole pull request. The decision
 # carries the commit after the push as head_sha (null when it is not a commit id), so later jobs need not read the
 # event again.
 def push:
@@ -110,7 +113,7 @@ def push:
       request("push"; $pr.user.login; $pr.number; $pr.html_url)
       | .head_sha = $after
       | if $before != null and $after != null
-        then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). Review the changes between these two commits, with the whole pull request as context. If \($before) is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
+        then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). An earlier push may not have been reviewed on its own, for example when this push superseded it during the settle wait, so review every change not yet reviewed. Find the last commit that an earlier Claude review of this pull request covered, which its review attestation names. Review the changes from that commit or from \($before), whichever is earlier in the history, to \($after), with the whole pull request as context. If no earlier review names a commit, or a starting commit is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
         else .text += "\n\nCommits pushed: not known. Review the whole pull request."
         end
     ) as $fire
