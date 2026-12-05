@@ -92,22 +92,23 @@ def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else nu
 # Its rules, in order: closed, draft, a bot's pull request, a fork (or a deleted fork), a push by a bot, then the same
 # author gate as Ready. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
 # only people with write access can push to a branch in the repository. The request text names the commit before the
-# push and the commit after it, each only when it is a commit id. It asks for a review of every change not yet reviewed:
-# from the last commit an earlier review covered, or the commit before the push if that is earlier, to the commit after
-# it, with the whole pull request as context. So the commits of a push that was skipped, such as one superseded during
-# the settle wait, are reviewed with the next push. Without both commit ids, or without an earlier review, it asks for a
-# review of the whole pull request. The decision
-# carries the commit after the push as head_sha (null when it is not a commit id), so later jobs need not read the
-# event again.
+# push and the commit after it, each only when it is a commit id, and asks for a review of the changes between them,
+# with the whole pull request as context. It also asks for the earlier changes not yet reviewed, from the commit named
+# by the review agent's last review attestation when that commit is an ancestor of the commit before the push, so the
+# commits of a push that had no review of its own are reviewed with the next one. Only the review agent's attestations
+# count, so another commenter cannot move the start. The review agent is named only when it is a GitHub login. Without
+# both commit ids, it asks for a review of the whole pull request. The decision carries the commit after the push as
+# head_sha (null when it is not a commit id), so later jobs need not read the event again.
 def push:
   .event.pull_request as $pr
   | (.event.before | commit_id) as $before
   | (.event.after | commit_id) as $after
+  | (.review_agent | if type == "string" and test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\\z") then . else "the review agent" end) as $agent
   | (
       request("push"; $pr.user.login; $pr.number; $pr.html_url)
       | .head_sha = $after
       | if $before != null and $after != null
-        then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). An earlier push may not have been reviewed on its own, for example when this push superseded it during the settle wait, so review every change not yet reviewed. Find the last commit that an earlier Claude review of this pull request covered, which its review attestation names. Review the changes from that commit or from \($before), whichever is earlier in the history, to \($after), with the whole pull request as context. If no earlier review names a commit, or a starting commit is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
+        then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). Review the changes from \($before) to \($after), with the whole pull request as context. An earlier push may have had no review of its own, for example when a newer push replaced it before its review was requested, so also review the earlier changes not yet reviewed: if the last review attestation that \($agent) posted on this pull request names a commit that is an ancestor of \($before), start from that commit instead of \($before). If \($before) is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."
         else .text += "\n\nCommits pushed: not known. Review the whole pull request."
         end
     ) as $fire

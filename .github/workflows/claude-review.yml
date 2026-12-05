@@ -23,7 +23,8 @@
 #     caller turns it on by listing synchronize. Pushes to closed pull requests and drafts, bots' pull requests, forks
 #     and deleted forks, and pushes made by bots are skipped, and so is a pull request whose author is not a team member.
 #     A pull request opened by the review agent is reviewed without a membership lookup. The request asks for a review
-#     of the commits pushed, with the whole pull request as context, and the decision names the commit after the push.
+#     of the commits pushed, and of earlier ones not yet reviewed, with the whole pull request as context, and the
+#     decision names the commit after the push.
 #     It is not sent at once: the settle job waits for pushes to settle (the settle-minutes input) and sends it only if
 #     no newer commit was pushed and the pull request is still open and ready, so a burst of pushes gets one review.
 name: Claude review
