@@ -158,7 +158,16 @@ class Expression:
         return token
 
 
-def event(action="opened", draft=False, fork=False, author_type="User", reviewer=None, team=None, state="open"):
+def event(
+    action="opened",
+    draft=False,
+    fork=False,
+    author_type="User",
+    reviewer=None,
+    team=None,
+    state="open",
+    sender_type="User",
+):
     """A pull_request event's payload, trimmed to what the jobs' conditions read."""
     payload = {
         "action": action,
@@ -168,6 +177,7 @@ def event(action="opened", draft=False, fork=False, author_type="User", reviewer
             "head": {"repo": {"full_name": "someone/workflows" if fork else REPOSITORY}},
             "user": {"login": "monalisa", "type": author_type},
         },
+        "sender": {"login": "some-app[bot]" if sender_type == "Bot" else "monalisa", "type": sender_type},
     }
     if reviewer is not None:
         payload["requested_reviewer"] = {"login": reviewer, "type": "User"}
@@ -294,10 +304,11 @@ def jobs_run(payload):
 
 
 class SelfTestWorkflowTest(unittest.TestCase):
-    def test_it_runs_on_the_ready_requested_reviewer_and_comment_events(self):
+    def test_it_runs_on_the_ready_requested_reviewer_push_and_comment_events(self):
         self.assertEqual(sorted(value(".on | keys | .[]").split()), ["issue_comment", "pull_request"])
         self.assertEqual(
-            value(".on.pull_request.types[]").split(), ["opened", "reopened", "ready_for_review", "review_requested"]
+            value(".on.pull_request.types[]").split(),
+            ["opened", "reopened", "ready_for_review", "review_requested", "synchronize"],
         )
         # A new comment only: an edited comment is never a comment command.
         self.assertEqual(value(".on.issue_comment.types[]").split(), ["created"])
@@ -330,6 +341,24 @@ class SelfTestWorkflowTest(unittest.TestCase):
             for case in ({"draft": True}, {"fork": True}, {"author_type": "Bot"}):
                 with self.subTest(action=action, **case):
                     self.assertEqual(jobs_run(event(action, **case)), {"skipped"})
+
+    def test_a_push_to_a_ready_pull_request_from_this_repository_runs_the_review_job(self):
+        self.assertEqual(jobs_run(event("synchronize")), {"review"})
+
+    def test_a_push_to_a_draft_a_fork_or_a_bots_pull_request_runs_only_the_skipped_job(self):
+        for case in ({"draft": True}, {"fork": True}, {"author_type": "Bot"}, {"draft": True, "fork": True}):
+            with self.subTest(**case):
+                self.assertEqual(jobs_run(event("synchronize", **case)), {"skipped"})
+
+    def test_a_push_by_a_bot_runs_only_the_skipped_job(self):
+        # The review workflow skips a bot's push, so the verify job would fail for it.
+        self.assertEqual(jobs_run(event("synchronize", sender_type="Bot")), {"skipped"})
+
+    def test_a_bot_sender_does_not_skip_a_ready_request(self):
+        # Only a push is skipped for its sender: Ready gates the pull request's author alone.
+        for action in ("opened", "reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                self.assertEqual(jobs_run(event(action, sender_type="Bot")), {"review"})
 
     def test_requesting_the_review_agent_runs_the_review_job_on_drafts_too(self):
         for reviewer in ("cipherstash-agent", "CipherStash-Agent"):
@@ -441,6 +470,21 @@ class SelfTestWorkflowTest(unittest.TestCase):
                 self.assertIn("::notice title=Self-test skipped::Not tested: the pull request is a draft", notice)
                 self.assertIn("requesting a review from cipherstash-agent, runs the test", notice)
                 self.assertIn("Self-test: skipped (the pull request is a draft", summary)
+
+    def test_the_skipped_job_says_a_push_to_a_draft_is_why(self):
+        notice, summary = skipped_job_says(event("synchronize", draft=True))
+        self.assertIn("::notice title=Self-test skipped::Not tested: the push is to a draft", notice)
+        self.assertIn("pushes to a draft are never reviewed", notice)
+        self.assertIn("Self-test: skipped (the push is to a draft", summary)
+
+    def test_the_skipped_job_says_a_bots_push_is_why(self):
+        notice, summary = skipped_job_says(event("synchronize", sender_type="Bot"))
+        self.assertIn("::notice title=Self-test skipped::Not tested: the push was made by a bot", notice)
+        self.assertIn("Self-test: skipped (the push was made by a bot", summary)
+
+    def test_the_skipped_job_names_a_push_to_a_draft_before_a_fork_or_a_bot(self):
+        notice, _ = skipped_job_says(event("synchronize", draft=True, fork=True, sender_type="Bot"))
+        self.assertIn("the push is to a draft", notice)
 
     def test_the_skipped_job_does_not_call_a_requested_draft_a_draft(self):
         # A review requested on a draft is tested, so a draft never explains a skip for it: its fork or bot does.
