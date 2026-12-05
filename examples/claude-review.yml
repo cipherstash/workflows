@@ -18,8 +18,8 @@
 # Push reviews are off by default. To review the commits pushed to a pull request that is ready (not a draft), add
 # `synchronize` to the pull_request types below: `types: [opened, reopened, ready_for_review, review_requested,
 # synchronize]`. Each push to a ready pull request whose author is a team member, or the review agent, then requests a
-# review of the commits pushed, so a busy branch gets a review per push. Pushes to drafts, pushes by bots, and pushes
-# to bots' pull requests or to pull requests from forks are never reviewed. The pinned release must have Push reviews;
+# review of the commits pushed, and of an earlier push's commits that got no review of their own. Pushes to drafts,
+# pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never reviewed. The pinned release must have Push reviews;
 # an older one skips the event, so adding it early does no harm.
 #
 # Needs, as organisation or repository settings:
