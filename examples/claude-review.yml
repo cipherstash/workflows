@@ -1,14 +1,15 @@
 # Asks Claude for a code review of a pull request, using the shared workflow in cipherstash/workflows. Every
-# repository that has the review keeps an identical copy of this file in its .github/workflows directory.
+# repository that has the review keeps a copy of this file in its .github/workflows directory, unchanged unless it
+# sets the shared workflow's `review-agent` input (see the `if:` below).
 #
 # Reviews a non-draft pull request when it is opened or reopened, or when a draft is marked ready for review, if its
 # author is a member of the @cipherstash/developers team. A pull request opened with cipherstash-agent already picked
-# in its Reviewers box gets one review, from that review request. A reviewer added after the pull request is created,
-# such as by a CODEOWNERS file or `gh pr create --reviewer`, can still give two. A team member can also ask for a
-# review, on drafts too, by commenting on a pull request with a first line starting `@cipherstash-agent review`; the
-# rest of the comment is passed on as instructions, and the comment gets a 👀 reaction once the request is sent. A
-# team member can also request a review from cipherstash-agent in a pull request's Reviewers box, on drafts too. The
-# rules live in the shared workflow, pinned below by commit.
+# in its Reviewers box gets one review, from its Requested reviewer request. If cipherstash-agent is requested after
+# the pull request is created, such as by a CODEOWNERS file or `gh pr create --reviewer`, it can still get two. A
+# team member can also ask for a review, on drafts too, by commenting on a pull request with a first line starting
+# `@cipherstash-agent review`; the rest of the comment is passed on as instructions, and the comment gets a 👀
+# reaction once the request is sent. A team member can also request a review from cipherstash-agent in a pull
+# request's Reviewers box, on drafts too. The rules live in the shared workflow, pinned below by commit.
 #
 # Comments run this file from the default branch, so the comment command works only once this file is merged there.
 # On a pull request from a fork, only the comment command starts a review: GitHub gives a fork's pull request events
@@ -37,13 +38,14 @@ jobs:
     # Saves starting runners for comments that cannot be a comment command: only comments on pull requests that start
     # with a mention of the review agent (startsWith ignores case) go on, as a command must be at the very start of the
     # comment. The shared workflow still checks every rule itself.
-    # The mention must match the shared workflow's `review-agent` input: change it here too if you change that input.
+    # Every `cipherstash-agent` in this condition (the mention and both reviewer checks) must match the shared
+    # workflow's `review-agent` input: if you set that input, change all three here too.
     # There is no filter on the commenter's author_association: GitHub reports a team member whose organisation
     # membership is private as CONTRIBUTOR or NONE, so such a filter would silently skip their commands. The shared
     # workflow's team membership check is the gate, and the leading mention is the only filter on comments.
     # A review request for any reviewer other than the review agent does not start the workflow. A pull request opened
-    # with the review agent already requested does not start it either: the review request that GitHub sends with it
-    # does. Other pull_request events are not filtered.
+    # with the review agent already requested does not start it either: the Requested reviewer request that GitHub
+    # sends with it does. Other pull_request events are not filtered.
     if: >-
       (github.event_name != 'issue_comment' || (
       github.event.issue.pull_request

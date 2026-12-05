@@ -55,7 +55,7 @@ jobs:
   # condition cannot read that input. GitHub compares strings ignoring case, as the review workflow does, and a team's
   # request has no requested_reviewer. A pull request opened with the review agent already requested runs neither job:
   # the review workflow's Ready path skips it (as review-agent-requested, or as draft, bot or fork when one of those
-  # applies first), and the review request for the agent that GitHub sends with it runs the test, or this job for a
+  # applies first), and the Requested reviewer request that GitHub sends with it runs the test, or this job for a
   # fork or a bot's pull request.
   skipped:
     if: >-
