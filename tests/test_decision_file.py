@@ -97,8 +97,8 @@ class CheckoutStepsTest(unittest.TestCase):
     def jobs(self):
         return sorted({job for job, _ in file_steps()})
 
-    def test_the_decide_fire_and_react_jobs_check_out_this_repository(self):
-        self.assertEqual(self.jobs(), ["decide", "fire", "react"])
+    def test_the_decide_settle_fire_and_react_jobs_check_out_this_repository(self):
+        self.assertEqual(self.jobs(), ["decide", "fire", "react", "settle"])
 
     def test_each_checkout_is_the_same_apart_from_its_name_and_sparse_patterns(self):
         # Compared value by value, because each yq prints a whole step differently (one keeps its comments).
@@ -134,7 +134,8 @@ class NoReactionWithoutASentRequestTest(unittest.TestCase):
         self.assertEqual(_yq(".jobs.fire.outputs.sent").strip(), "${{ steps.send.outputs.sent }}")
 
     def test_the_react_job_runs_only_when_the_request_was_sent(self):
-        self.assertTrue(_yq(".jobs.react.if").strip().startswith("needs.fire.outputs.sent == 'true'"))
+        condition = _yq(".jobs.react.if").strip()
+        self.assertIn(" && needs.fire.result == 'success' && needs.fire.outputs.sent == 'true' && ", condition)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,15 @@ class GivenAFinishedDecision(ReportTest):
         self.assertEqual(result.errors(), [])
         self.assertEqual(result.summary, "Claude review: requested (ready, by @alice, pull request #7)\n")
 
+    def test_a_push_fire_is_passed_on_as_waiting_for_pushes_to_settle(self):
+        # The settle job writes the final decision's line, so this one must not say the review was requested.
+        push = {**FIRE, "kind": "push", "react": False, "head_sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"}
+        result = self.report(first=compact(push))
+        self.assertEqual(self.decision(result), push)
+        self.assertEqual(
+            result.summary, "Claude review: waiting for pushes to settle (push, by @alice, pull request #7)\n"
+        )
+
     def test_a_skip_decision_is_passed_on(self):
         result = self.report(first=compact({"decision": "skip", "reason": "draft"}))
         self.assertEqual(self.decision(result), {"decision": "skip", "reason": "draft"})

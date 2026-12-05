@@ -12,10 +12,12 @@
 #
 # Push reviews are off by default. To review the commits pushed to a pull request that is ready (not a draft), add
 # `synchronize` to the pull_request types below: `types: [opened, reopened, ready_for_review, review_requested,
-# synchronize]`. Each push to a ready pull request whose author is a team member, or the review agent, then requests a
-# review of the commits pushed, and of an earlier push's commits that got no review of their own. Pushes to drafts,
-# pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never reviewed. The pinned
-# release must have Push reviews; an older one skips the event, so adding it early does no harm.
+# synchronize]`. Each push to a ready pull request whose author is a team member, or the review agent, then waits for
+# pushes to settle (5 minutes; pass `settle-minutes` in `with:` to change it, 0 for no wait) and requests a review of
+# the commits pushed if no newer commit was pushed in that time, so a burst of pushes gets one review, which also
+# covers the earlier pushes' commits. On a private repository each push holds a runner for the wait, about 5 billed
+# minutes. Pushes to drafts, pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never
+# reviewed. The pinned release must have Push reviews; an older one skips the event, so adding it early does no harm.
 #
 # Needs, as organisation or repository settings:
 #   secret CLAUDE_ROUTINE_TOKEN           the code-review routine's bearer token
