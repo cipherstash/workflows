@@ -21,7 +21,7 @@ The review request made by requesting a review from the review agent in a pull r
 _Avoid_: assigned reviewer
 
 **Push**:
-The review request made when commits are pushed to a pull request that is ready (not a draft). It asks for a review of the commits pushed, with the whole pull request as context. A caller turns it on by listing the pull request `synchronize` event.
+The review request made when commits are pushed to a pull request that is ready (not a draft). It asks for a review of every change not yet reviewed, so the commits of an earlier push that got no review of its own are included, with the whole pull request as context. A caller turns it on by listing the pull request `synchronize` event.
 _Avoid_: sync, update, review on push
 
 **Team member**:

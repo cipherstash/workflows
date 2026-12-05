@@ -65,7 +65,7 @@ It is off unless the caller lists the `synchronize` event (see [Turning on Push 
 - The person who pushed is not checked for team membership, because only people with write access can push to a branch in the repository. So pushes by the review agent, such as an agent pushing its fixes, are reviewed like anyone else's.
 - It skips, in this order: closed or merged pull requests, drafts, pull requests from bots, pull requests from forks (including deleted forks), and pushes made by bots.
 - Pushes to a draft are never reviewed, so work in progress can be pushed freely. Marking the draft ready still makes a Ready request, which reviews the whole pull request.
-- The request names the commit before the push and the commit after it, and asks for a review of the changes between them, with the whole pull request as context. If the earlier commit is not an ancestor of the later one, as after a force push or a rebase, it asks for a review of the whole pull request instead. It asks to leave out changes that only came from merging the base branch in, such as GitHub's "Update branch" button.
+- The request names the commit before the push and the commit after it, and asks for a review of every change not yet reviewed, with the whole pull request as context: from the last commit an earlier Claude review covered (its attestation names it), or from the commit before the push if that is earlier, to the commit after it. So the commits of a push that got no review of its own, such as one superseded during the settle wait, are reviewed with the next push. If no earlier review names a commit, or a starting commit is not an ancestor of the commit after the push, as after a force push or a rebase, it asks for a review of the whole pull request instead. It asks to leave out changes that only came from merging the base branch in, such as GitHub's "Update branch" button.
 - A commit is named only when its id is exactly 40 lower-case hex characters. If either is missing or is not, the request asks for a review of the whole pull request.
 - Every push fires at once, so each push to a ready pull request gets its own review. There is no reaction and no instructions.
 
@@ -219,7 +219,7 @@ Exactly one of:
   A push adds a last paragraph that names the commits, when the event's `before` and `after` are both 40-character lower-case hex commit ids:
 
   ```text
-  Commits pushed: the pull request moved from commit <before> to commit <after>. Review the changes between these two commits, with the whole pull request as context. If <before> is not an ancestor of <after>, as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in.
+  Commits pushed: the pull request moved from commit <before> to commit <after>. An earlier push may not have been reviewed on its own, for example when this push superseded it during the settle wait, so review every change not yet reviewed. Find the last commit that an earlier Claude review of this pull request covered, which its review attestation names. Review the changes from that commit or from <before>, whichever is earlier in the history, to <after>, with the whole pull request as context. If no earlier review names a commit, or a starting commit is not an ancestor of <after>, as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in.
   ```
 
   Otherwise its last paragraph is `Commits pushed: not known. Review the whole pull request.`
