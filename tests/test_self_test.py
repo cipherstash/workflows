@@ -188,6 +188,10 @@ class SelfTestWorkflowTest(unittest.TestCase):
         # A minute, so a run for a push stays quick, and two pushes within it still test the superseded skip.
         self.assertEqual(value('.jobs.review.with."settle-minutes"'), "1")
 
+    def test_it_passes_a_push_review_limit_high_enough_not_to_pause_a_test(self):
+        # The highest limit the review workflow takes, rather than 0, so the count still runs on every push.
+        self.assertEqual(value('.jobs.review.with."push-review-limit"'), "100")
+
     def test_it_never_names_the_real_routines_trigger_or_token(self):
         text = SELF_TEST.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"secrets\.CLAUDE_ROUTINE_TOKEN\b", text))

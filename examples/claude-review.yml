@@ -19,6 +19,12 @@
 # minutes. Pushes to drafts, pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never
 # reviewed. The pinned release must have Push reviews; an older one skips the event, so adding it early does no harm.
 #
+# Push reviews pause after 3 per pull request (pass `push-review-limit` in `with:` to change it, 0 for no limit), so an
+# agent that pushes a fix after every review cannot start reviews without end. The count starts again whenever a
+# person asks for a review: a comment command, requesting cipherstash-agent as a reviewer, or marking the pull request
+# ready. When Push reviews pause, the pull request gets one comment saying so. The count reads this workflow's own
+# runs, which is why the calling job below grants `actions: read`.
+#
 # Needs, as organisation or repository settings:
 #   secret CLAUDE_ROUTINE_TOKEN           the code-review routine's bearer token
 #   secret CLAUDE_REVIEW_APP_PRIVATE_KEY  the membership GitHub App's private key
@@ -53,9 +59,13 @@ jobs:
       && contains(github.event.comment.body, '@cipherstash-agent')
       ))
       && (github.event.action != 'review_requested' || github.event.requested_reviewer.login == 'cipherstash-agent')
-    # The shared workflow's jobs can hold no more than this. Only its reaction job uses it, to add 👀 to a comment
-    # command; its other jobs hold no permissions.
+    # The shared workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more, even
+    # one that will not run. Its reaction job uses issues: write and pull-requests: write to add 👀 to a comment
+    # command. For Push reviews, its settle job uses actions: read to count the Push reviews sent from this workflow's
+    # runs, and its pause job uses pull-requests: write for the one comment saying Push reviews are paused. Its other
+    # jobs hold no permissions. A release before Push reviews does not use actions: read.
     permissions:
+      actions: read
       issues: write
       pull-requests: write
     uses: cipherstash/workflows/.github/workflows/claude-review.yml@38f13f4210ddc6e81d4e8ac69011ceb1069880c6 # v1.0.0

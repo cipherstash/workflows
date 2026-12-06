@@ -21,6 +21,9 @@ TOKEN = "ghs_unitTestSettleTokenThatMustNeverBePrinted01"
 HEAD = "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"
 NEWER = "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f"
 PULL_PATH = "/repos/cipherstash/example/pulls/42"
+# The calling workflow, as github.workflow_ref names it in a reusable workflow, and this run of it.
+WORKFLOW_REF = "cipherstash/example/.github/workflows/claude-review.yml@refs/pull/42/merge"
+CURRENT_RUN = "1234567890"
 PUSH = {
     "decision": "fire",
     "kind": "push",
@@ -37,12 +40,27 @@ def compact(value):
     return json.dumps(value, separators=(",", ":"))
 
 
-def pull_request(state="open", draft=False, head=HEAD):
-    return (200, json.dumps({"number": 42, "state": state, "draft": draft, "head": {"sha": head}}))
+# When the pull request was opened. Runs of the calling workflow created before it cannot be about it.
+OPENED = "2026-12-01T09:00:00Z"
+
+
+def pull_request(state="open", draft=False, head=HEAD, created_at=OPENED):
+    return (
+        200,
+        json.dumps({"number": 42, "state": state, "draft": draft, "head": {"sha": head}, "created_at": created_at}),
+    )
 
 
 def inputs(**overrides):
-    env = {"GITHUB_TOKEN": TOKEN, "DECISION": compact(PUSH), "SETTLE_MINUTES": "0"}
+    # A Push review limit of 0, no limit, so the tests of the settle wait itself never count runs.
+    env = {
+        "GITHUB_TOKEN": TOKEN,
+        "DECISION": compact(PUSH),
+        "SETTLE_MINUTES": "0",
+        "PUSH_REVIEW_LIMIT": "0",
+        "WORKFLOW_REF": WORKFLOW_REF,
+        "RUN_ID": CURRENT_RUN,
+    }
     env.update(overrides)
     return env
 
