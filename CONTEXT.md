@@ -28,6 +28,10 @@ _Avoid_: sync, update, review on push
 The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed. The one review covers the earlier pushes' commits too, because a Push request asks for every change not yet reviewed. A newer push supersedes even when its own request is skipped, such as a bot's push; then no review is sent, and the commits are reviewed with the next push that is.
 _Avoid_: debounce, delay, cooldown
 
+**Superseded push**:
+A push whose Push request is not sent because a newer push came during the settle wait. Its commits are reviewed with the next Push request that is sent, which starts from the last commit the review agent's review covered.
+_Avoid_: skipped push, look-back
+
 **Team member**:
 A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); nobody else can cause a review.
 _Avoid_: member, collaborator, maintainer
