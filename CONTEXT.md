@@ -32,6 +32,18 @@ _Avoid_: debounce, delay, cooldown
 A push whose Push request is not sent because a newer push came during the settle wait. Its commits are reviewed with the next Push request that is sent, which starts from the last commit the review agent's review covered.
 _Avoid_: skipped push, look-back
 
+**Push review limit**:
+How many Push requests are sent for a pull request before Push reviews pause (3 by default, set by the `push-review-limit` input, 0 for no limit). Only Push requests the routine trigger accepted count. The count starts again at 0 whenever a person asks for a review, the **Reset point**. A push past the limit is skipped as `push-review-limit`, and the first such skip since the reset point posts one **Pause comment**. Ready, comment command and requested reviewer requests are never limited.
+_Avoid_: quota, rate limit, cap
+
+**Reset point**:
+The last review request a person made for a pull request that was sent: a Ready request, a comment command or a requested reviewer. The **Push review limit** counts only the Push requests sent after it.
+_Avoid_: reset, resume
+
+**Pause comment**:
+The one comment the workflow posts on a pull request when its Push reviews first pause at the **Push review limit** after a **Reset point**. It says Push reviews are paused, and that a comment command gets another review.
+_Avoid_: limit notice, warning comment
+
 **Team member**:
 A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); nobody else can cause a review.
 _Avoid_: member, collaborator, maintainer

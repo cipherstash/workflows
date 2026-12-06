@@ -71,6 +71,7 @@ It is off unless the caller lists the `synchronize` event (see [Turning on Push 
 - That review also covers the commits of the earlier pushes in the burst, because a Push request also asks for an earlier push's commits not yet reviewed.
 - A newer push supersedes an earlier one even when the newer push's own request is skipped, for example because a bot made it. Then no review is sent and both runs end green. The commits are reviewed with the next push that is sent, or at once with the comment command.
 - A comment command or a requested reviewer never waits for a Push request, and is never cancelled by one. If both arrive within the wait, the pull request can get two reviews; each names the commit it reviewed.
+- Push reviews pause after a limit per pull request (see [Push review limit](#push-review-limit)), so an agent that pushes a fix after every review cannot start reviews without end. A person asking for a review starts the count again.
 - There is no reaction and no instructions.
 
 GitHub does not let you request a pull request's author as its reviewer.
@@ -84,6 +85,22 @@ This is possible, not confirmed.
 A failed request never turns a pull request's checks red.
 It shows as an error in the workflow run instead.
 
+#### Push review limit
+
+After 3 Push reviews of a pull request (the `push-review-limit` input), later pushes are not reviewed until a person asks for a review again.
+
+- Only Push requests that were sent count: requests the routine trigger accepted. Superseded and skipped pushes, and Push requests the routine trigger refused, do not count.
+- Ready, comment command and requested reviewer requests are never limited, and do not count. A sent one starts the count again at 0: a comment command, a review requested from `cipherstash-agent`, or the pull request being marked ready (or opened or reopened). A refused one does not.
+- A push past the limit is skipped with the reason `push-review-limit`, after the settle wait, and the run ends green. The run's summary says the limit was reached; for a push that is sent, it says how many Push reviews have been sent since a person last asked, such as `Push reviews sent since a person last asked for a review: 1 of 3`.
+- The first time a push is skipped for the limit, the pull request gets one comment saying Push reviews are paused, and that a comment command (`@cipherstash-agent review`) gets another review. Later skips post nothing more, until a person asks for a review and the limit is reached again.
+- A limit of 0 turns the limit off. The limit is a whole number from 0 to 100; any other value skips every Push request with `push-review-limit-check-failed`.
+
+The workflow keeps no state between runs, so the `settle` job counts each time from the calling workflow's own runs, newest first, leaving out the current run, back to the run where a person last asked for a review or to the pull request's opening.
+Each run that sent a request has a `record` job, which runs only when the routine trigger accepted the request, and whose name says which kind of request it sent for which pull request, such as `sent: push request for pull request 42`.
+The count reads the runs and their jobs through GitHub's Actions API, so the calling job must grant `actions: read`.
+It reads at most 2,000 runs and takes at most 5 minutes.
+Anything but a clear count (GitHub cannot be reached, answers with an error status or a redirect, or gives a malformed answer; a run whose request was accepted or not cannot be told; too many runs; or the time runs out) skips the request with `push-review-limit-check-failed` and an error, so a broken count never sends a review and never turns the check red.
+
 ### Adding it to a repository
 
 Copy [`examples/claude-review.yml`](examples/claude-review.yml) to `.github/workflows/claude-review.yml` in the repository.
@@ -91,8 +108,9 @@ It pins the reusable workflow to a full commit SHA, with the version in a commen
 
 The example listens to `pull_request` (opened, reopened, ready for review and review requested) and `issue_comment` (created) events.
 A caller copied before the requested reviewer kind existed needs `review_requested` added to its `pull_request` types.
-Its workflow-level permissions are empty, and its calling job grants only `issues: write` and `pull-requests: write`, which the reaction needs: a reusable workflow's jobs can never hold more permissions than the job that calls them.
-Only the reusable workflow's `react` job uses that permission; its other jobs hold none.
+Its workflow-level permissions are empty, and its calling job grants only `actions: read`, `issues: write` and `pull-requests: write`: a reusable workflow's jobs can never hold more permissions than the job that calls them, and GitHub refuses to start the reusable workflow if any of its jobs asks for more, even one that will not run.
+The reusable workflow's `react` job uses `issues: write` and `pull-requests: write` for the 👀 reaction. Its `settle` job uses `actions: read` to count Push reviews, and its `pause` job uses `pull-requests: write` for the comment saying Push reviews are paused. Its other jobs hold none.
+A caller copied before Push reviews needs `actions: read` added to its calling job's permissions before it pins a release with Push reviews, whether or not it turns them on; otherwise GitHub refuses to start every run.
 The calling job also has an `if:` that starts the reusable workflow only for comments on pull requests that mention `@cipherstash-agent`, and for review requests for `cipherstash-agent`, to save starting runners for every other comment and request.
 The reusable workflow still checks every rule itself.
 
@@ -113,7 +131,8 @@ on:
     types: [opened, reopened, ready_for_review, review_requested, synchronize]
 ```
 
-Nothing else changes: the calling job's `if:` already lets every `pull_request` event through except requests for other reviewers, and no new permission is needed.
+Nothing else changes: the calling job's `if:` already lets every `pull_request` event through except requests for other reviewers.
+The calling job must grant `actions: read`, which the example does, so the `settle` job can count Push reviews for the [Push review limit](#push-review-limit).
 The example caller does not list `synchronize`, and its header says how to add it.
 
 Each push to a ready pull request then waits for pushes to settle, and requests a review if no newer push came in the wait. Each review starts a Claude session and posts a review.
@@ -121,6 +140,8 @@ The caller must pin a release that has Push reviews. An older release skips the 
 
 To change the settle wait, pass `settle-minutes`, a whole number from 0 to 30, in the calling job's `with:`.
 A shorter wait reviews sooner but batches fewer pushes. A wait of 0 checks the pull request at once, so almost every push gets its own review.
+
+To change how many Push reviews a pull request gets before they pause, pass `push-review-limit`, a whole number from 0 (no limit) to 100, in the calling job's `with:`.
 
 The wait costs runner time. On a public repository, runner minutes are free.
 On a private repository, each push to a ready pull request holds a runner for the wait, so about 5 billed minutes per push at the default, whether or not the push is then reviewed.
@@ -150,6 +171,7 @@ The workflow uses it to get a short-lived token and look up whether the requeste
 | `app-client-id` | yes | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. |
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
 | `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
+| `push-review-limit` | no | `3` | How many Push requests are sent for a pull request before Push reviews pause, a whole number from 0 (no limit) to 100. The count starts again whenever a person asks for a review. Any other value skips every Push request with `push-review-limit-check-failed`. See [Push review limit](#push-review-limit). |
 
 Both secrets, `CLAUDE_ROUTINE_TOKEN` and `CLAUDE_REVIEW_APP_PRIVATE_KEY`, are required and must be passed explicitly, as the example does.
 
@@ -163,21 +185,25 @@ The workflow has three outputs, for a caller that checks what happened, such as 
 
 ### What a run shows
 
-A run has up to four jobs:
+A run has up to six jobs:
 
 - `decide` reads the event and decides. It writes a one-line summary, such as `Claude review: skipped (draft)`, to the run's summary page. A line break in a reason is flattened to a space, so a reason cannot start a workflow command. It does not fail: every step that can fail is allowed to, and the decision then becomes a skip with the reason `decision-failed`. For a Push request, its line says `Claude review: waiting for pushes to settle (push, ...)`, and `settle` writes the final one.
 - `settle` is the settle wait. It runs only for a Push request that `decide` decided to fire. It waits `settle-minutes`, then reads the pull request once with the job's own token, with no retry and without following a redirect. It passes the request on if the pull request is still open, still ready and its head is still the commit after the push, and writes `Claude review: requested (push, ...)`. Otherwise it writes the skip, such as `Claude review: skipped (superseded)`. Anything but a clear answer from GitHub is the skip `settle-check-failed`, with an error. It does not fail, and it is never cancelled: it has no concurrency group, so a superseded request ends on its own as a green skip.
+  Then, unless `push-review-limit` is 0, it counts the Push reviews sent since a person last asked for a review (see [Push review limit](#push-review-limit)). At the limit it writes `Claude review: skipped (push-review-limit)`, and a second line saying Push reviews are paused. If it cannot count, it writes the skip `push-review-limit-check-failed`, with an error. If it cannot tell whether the pause comment was already posted, it posts none and shows a warning.
+- `pause` posts the comment saying Push reviews are paused. It runs only when `settle` skipped a Push request as `push-review-limit` and found no such comment from the workflow since a person last asked for a review. It posts once, with no retry, as `github-actions[bot]`, and the comment ends with a hidden mark that later runs look for. If the comment cannot be posted, the run shows a warning, but the job and the check stay green.
 - `fire` sends the request to the routine trigger. It runs only when `decide` decided to fire and, for a Push request, `settle` passed it on. It sends the request once, with no retry, and does not follow a redirect. Only a `2xx` answer counts as sent. A failed request shows as a failed step with an error, but the job and the check stay green. The error says what is known about the request:
   - `Could not reach the routine trigger (<kind>); no review was requested`: the connection was refused, the name did not resolve, or another failure came before the request went out. A re-run is safe.
   - `The routine trigger did not answer in time (<kind>); the request may have been received, so check for a review before re-running`: no answer within the time limit.
   - `The routine trigger dropped the connection (<kind>); the request may have been received, so check for a review before re-running`: the connection closed after the request was sent. In both of these cases the routine may already have accepted the request, so a re-run could review twice.
   - `The routine trigger answered HTTP <status>; no review was requested`: an error status or a redirect.
   If the job could not check out its step file, nothing is sent, and the run shows an error, but the check stays green.
+- `record` runs only when `fire` reports that the routine trigger accepted the request. It does nothing but record that in the run: its name says which kind of request was sent for which pull request, and `settle` reads it to count Push reviews.
 - `react` adds the 👀 reaction to a comment command's comment. It runs only for a comment command, never for Ready or a requested reviewer, and only once `fire` has sent the request. It sends the reaction once, with no retry, and does not follow a redirect. HTTP `201` (added) or `200` (already there) counts as reacted. If the reaction cannot be added, the run shows a warning, but the job and the check stay green.
   If the job could not check out its step file, no reaction is added, and the run shows a warning, but the check stays green. A failed checkout also prints its own error annotation, which is not a red check.
 
-`decide` and `fire` hold no permissions.
-`settle` holds only `pull-requests: read`, and no secrets, because it runs for minutes.
+`decide`, `fire` and `record` hold no permissions.
+`settle` holds only `pull-requests: read` and `actions: read`, and no secrets, because it runs for minutes; `actions: read` lets it read the calling workflow's runs and their jobs to count Push reviews.
+`pause` holds only `pull-requests: write`, to post its comment, so `settle` stays read-only.
 `react` holds only `issues: write` and `pull-requests: write`.
 GitHub documents `issues: write` as the permission for adding a reaction to an issue or pull request comment, but on a pull request's comment it refused a token with only that (HTTP 403), so the job also holds `pull-requests: write`.
 For each pull request there are two queues. Ready, comment command and requested-reviewer requests share one, and Push requests have the other. Only one `fire` runs at a time in each queue: a second waits rather than cancelling the first. If a third arrives while the second is still waiting, GitHub's concurrency rules replace the second with it, and the replaced run sends nothing, and its `fire` job shows as cancelled. This is because each queue uses `cancel-in-progress: false`, which keeps only one waiting run. The running one is never cancelled, and the newest request is the one that waits.
@@ -249,6 +275,8 @@ Exactly one of:
 | `draft` | The pull request is a draft. Only Ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
 | `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead, unless it is itself skipped, such as a bot's push. Ends green. |
 | `settle-check-failed` | Push only: after the settle wait, whether the push was superseded could not be checked. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave an answer that is malformed or larger than 1 MiB; or the `settle-minutes` input is not a whole number from 0 to 30; or the `settle` job could not check out or run its step file. The request is not sent, and the run shows an error. |
+| `push-review-limit` | Push only: after the settle wait, the [Push review limit](#push-review-limit) was reached: that many Push requests were sent for the pull request since a person last asked for a review. The first such skip posts one comment saying Push reviews are paused. Ends green. |
+| `push-review-limit-check-failed` | Push only: after the settle wait, the Push reviews sent could not be counted. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave a malformed answer; a run's jobs could not say whether its request was sent; there were more than 2,000 runs to read, or the count took more than 5 minutes; or the `push-review-limit` input is not a whole number from 0 to 100. A missing `actions: read` in the calling job shows as HTTP 403. The request is not sent, and the run shows an error. |
 | `bot` | The requester is a bot. For Push, the pull request's author or the person who pushed is a bot. No membership lookup is made. |
 | `review-agent` | The requester is the review agent. No membership lookup is made. Ready and Push do not skip this: they review the agent's own pull requests. |
 | `fork` | The pull request comes from a fork, or from a fork that was deleted. Comment commands are not skipped for this. |
@@ -271,11 +299,12 @@ The code for these steps is in the `steps/` directory:
 | `steps/settle.py` | The settle wait's check, in the `settle` job. |
 | `steps/fire.py` | The request to the routine trigger, in the `fire` job. |
 | `steps/react.py` | The 👀 reaction, in the `react` job. |
+| `steps/pause.py` | The comment saying Push reviews are paused, in the `pause` job. |
 | `steps/verify.py` | The [self-test](#self-test)'s check, in the `verify` job of `.github/workflows/self-test.yml`. It is not part of the reusable workflow. |
 | `steps/helpers.py` | Code every step shares: sending one request within the time limits without following a redirect, GitHub API headers, annotations, step outputs and hiding a token. |
 
 The `decide` job checks out `steps/` with the request decision, as described above.
-The `settle`, `fire` and `react` jobs check out `steps/` in the same way, because a job cannot see another job's files.
+The `settle`, `fire`, `react` and `pause` jobs check out `steps/` in the same way, because a job cannot see another job's files.
 Each of these checkouts is the step that comes first in its job, and a test checks that they all use the same settings.
 Each job names its checkout in its `env` as `WORKFLOW_FILES`.
 Each Python step names its file there in its `env` as `STEP_FILE`, and its short `bash` script runs that file with the runner's `python3`.
@@ -283,6 +312,7 @@ If the report's file was not checked out, the step still writes the `decision-fa
 If the settle check's file or the helper module was not checked out, or cannot run, the step writes the `settle-check-failed` skip, an error and the summary line by itself.
 If the routine call's file was not checked out, the step sends nothing and shows an error.
 If the reaction's file or the helper module was not checked out, or the helper module cannot be loaded, the step adds no reaction and shows a warning.
+If the pause comment's file or the helper module was not checked out, or the helper module cannot be loaded, the step posts no comment and shows a warning.
 
 The `react` job holds only `issues: write` and `pull-requests: write`, and no `contents` permission, yet its checkout reads this repository with the job's token.
 This relies on this repository being public, as for the `decide` and `fire` jobs, which hold no permissions at all; it is to be confirmed by the first live run (#20).
@@ -334,6 +364,7 @@ The stub only posts a comment saying it received the request, so a test run is f
 4. The `verify` job checks the review workflow's decision. The request must be a Ready request when the pull request was opened, reopened or marked ready, a Push request when commits were pushed, and a requested-reviewer request when a review was requested. If it decided to request a review of the right kind and sent the request, the job reads the pull request's comments every 15 seconds, for up to 5 minutes, until it finds a comment that contains `integration-test: received` and this attempt's link. Only a comment posted by the stub routine's account, `cipherstash-agent` (the `REPLY_AUTHOR` setting in the workflow; the login is compared without regard to case), counts, so someone else cannot pass the test by posting the marker on a public pull request. The comment author's standing in the repository (`author_association`) is not used, because the job's token may see a different standing for an account with private organisation membership. It then shows the reply, and its author, in a notice and in the run's summary.
 
 The self-test passes a settle wait of 1 minute, so a run for a push stays quick.
+It passes a Push review limit of 100, the highest, so the count runs on every push but never pauses a test: the `verify` job would fail on a `push-review-limit` skip.
 If a newer push comes within that minute, the earlier push's run passes without a reply: the review workflow skips it as `superseded`, and the `verify` job says so in a notice, `Push not reviewed`, and in the run's summary. The newer push's run is the one that is tested. So two pushes within a minute get one stub reply, for the second push. A push whose pull request is made a draft or closed during the wait passes the same way, with the reason `draft` or `closed`.
 
 The test is skipped, and the `skipped` job says why in a notice, for:
@@ -504,7 +535,7 @@ Every Python step runs from a file in `steps/`, so none keeps its own copy of th
 
 To add a new Python step:
 
-1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_the_lookup_the_report_the_settle_check_the_routine_call_and_the_reaction_run_from_files`).
+1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_these_steps_and_no_others_run_from_files`).
 2. In the workflow, give the step an `id`, its file as `STEP_FILE` in its `env`, and a `bash` script that runs the file, or does something safe if the file is missing. If its job has no checkout of this repository yet, copy the `checkout` step from the `fire` job to the start of the job.
 3. Add `tests/test_<step>.py`, running the file with `run_step`, and the `bash` script with `run_step_as_written`.
 
