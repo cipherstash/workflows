@@ -35,6 +35,9 @@
 #     no newer commit was pushed and the pull request is still open and ready, so a burst of pushes gets one review.
 #     A push that changes nothing since the review agent's last reviewed commit, such as a clean rebase, a clean merge
 #     of the base branch or an empty commit, is skipped as diff-unchanged.
+#     Then it applies the Push review limit (the push-review-limit input): once that many Push requests were sent for
+#     the pull request since a person last asked for a review (Ready, a comment command or a requested reviewer), it
+#     skips as push-review-limit, and the pause job posts one comment saying Push reviews are paused.
 name: Claude review
 
 on:
@@ -70,6 +73,10 @@ on:
         description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring the case of ASCII letters only, with any run of spaces and tabs matching a space, and followed by a space, a tab or the end of the line. It must fit on one line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
         type: string
         default: ""
+      push-review-limit:
+        description: How many Push requests are sent for a pull request before Push reviews pause, a whole number from 0 (no limit) to 100. The count starts again whenever a person asks for a review (Ready, a comment command or a requested reviewer), which are never limited. A push past the limit skips as push-review-limit, and the pull request gets one comment saying so. Counting reads the calling workflow's runs, so the calling job must grant actions read.
+        type: number
+        default: 3
     secrets:
       CLAUDE_ROUTINE_TOKEN:
         description: The code-review routine's bearer token.
@@ -259,25 +266,37 @@ jobs:
   # Then it skips an unchanged push as diff-unchanged: one that leaves the pull request adding and removing the same
   # lines, at the same places, as at the commit the review agent's last review attestation names, when that commit is
   # the commit before the push or an ancestor of it, and the pull request's base branch was not changed after that
-  # review started (at or after the commit was made). Anything but a clear and complete answer there sends the request, with a warning. It holds only read
-  # permissions and no secrets, because it runs for minutes: pull-requests: read for the pull request and its reviews,
-  # issues: read for the pull request's events, which say when its base branch was changed, and contents: read to
-  # compare commits. It has no concurrency group, so a superseded request ends on its own as a green skip, never as a
-  # cancelled run, and a comment command or a requested reviewer never waits for it. The job itself stays green: its one
-  # step that can fail has continue-on-error, and its output falls back to the settle-check-failed skip.
+  # review started (at or after the commit was made). Anything but a clear and complete answer there sends the request, with a warning.
+  # Then, for a request still passed on, the Push review limit: it counts the Push requests sent since a person last
+  # asked for a review from the calling workflow's runs, and skips as push-review-limit at the limit, or as
+  # push-review-limit-check-failed, with an error, if it cannot count; steps/settle.py says how. A diff-unchanged push
+  # sends nothing, so it is not counted and never pauses.
+  # It holds only read permissions and no secrets, because it runs for minutes: pull-requests: read for the pull
+  # request and its reviews, issues: read for the pull request's events, which say when its base branch was changed,
+  # contents: read to compare commits, and actions: read for the calling workflow's runs and their jobs. The pause job
+  # posts the comment, so this job stays read-only. It has no concurrency group, so a superseded request ends on its own
+  # as a green skip, never as a cancelled run, and a comment command or a requested reviewer never waits for it. The job
+  # itself stays green: its one step that can fail has continue-on-error, and its output falls back to the
+  # settle-check-failed skip.
   settle:
     needs: decide
     if: fromJSON(needs.decide.outputs.decision).decision == 'fire' && fromJSON(needs.decide.outputs.decision).kind == 'push'
     runs-on: ubuntu-latest
-    # The longest wait, 30 minutes, and the check's own time limits, with room to spare.
-    timeout-minutes: 40
+    # The longest wait, 30 minutes, the check's own time limits, including the unchanged-push check's requests, and
+    # the Push review limit's count and pause comment check, 5 minutes each at most, with room to spare.
+    timeout-minutes: 55
+    # actions: read lets it list the calling workflow's runs and their jobs, to count the Push requests sent.
     permissions:
+      actions: read
       contents: read
       issues: read
       pull-requests: read
     outputs:
       # The final decision for a Push request: the decide job's decision, passed on as it was written, or a skip.
       decision: ${{ steps.check.outputs.decision || '{"decision":"skip","reason":"settle-check-failed"}' }}
+      # "true" only when the request was skipped as push-review-limit and the pull request has no pause comment since
+      # a person last asked for a review, so the pause job posts one.
+      pause-comment: ${{ steps.check.outputs.pause-comment }}
     env:
       # Where the checkout step below puts this repository's step files.
       WORKFLOW_FILES: ${{ github.workspace }}/.cipherstash-workflows
@@ -302,15 +321,20 @@ jobs:
         id: check
         continue-on-error: true
         env:
-          # The job's own token, which can only read pull requests and the repository's contents.
+          # The job's own token, which can only read pull requests, issues, actions and the repository's contents.
           GITHUB_TOKEN: ${{ github.token }}
           DECISION: ${{ needs.decide.outputs.decision }}
           SETTLE_MINUTES: ${{ inputs.settle-minutes }}
           # Only this login's review attestations count for the unchanged-push check.
           REVIEW_AGENT: ${{ inputs.review-agent }}
+          PUSH_REVIEW_LIMIT: ${{ inputs.push-review-limit }}
+          # The calling workflow (in a reusable workflow, the github context is the caller's) and this run of it, so
+          # the Push review limit can count the Push requests the caller's earlier runs sent for this pull request.
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          RUN_ID: ${{ github.run_id }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The settle check's file, from this repository's checkout. Python's standard library only (3.10 features),
-          # so nothing is installed; tests/test_settle.py runs this file.
+          # so nothing is installed; tests/test_settle.py and tests/test_push_review_limit.py run this file.
           STEP_FILE: ${{ env.WORKFLOW_FILES }}/steps/settle.py
         # Without the checked-out files (the checkout failed, or settle.py or its helper module is missing), or if the
         # file cannot run, the lines below write the settle-check-failed skip, an error and the summary line; a later
@@ -401,8 +425,88 @@ jobs:
           echo "::error::Could not get the routine call's step file (checkout failed or file missing); no review was requested"
           exit 1
 
+  # Posts the one comment saying Push reviews are paused, when the settle job skipped a Push request as
+  # push-review-limit and found no such comment since a person last asked for a review. It is the only job apart from
+  # react that can write, and holds only pull-requests: write, which commenting on a pull request needs, so the settle
+  # job stays read-only. It sees only the decide job's decision, for the pull request's number. A missing comment is
+  # cosmetic: it shows as a warning, never as a red check. The condition starts with !cancelled() for the same reason
+  # as the fire job's.
+  pause:
+    needs: [decide, settle]
+    if: >-
+      ${{ !cancelled()
+      && needs.settle.result == 'success'
+      && needs.settle.outputs.pause-comment == 'true'
+      && fromJSON(needs.settle.outputs.decision || '{}').reason == 'push-review-limit' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    env:
+      # Where the checkout step below puts this repository's step files.
+      WORKFLOW_FILES: ${{ github.workspace }}/.cipherstash-workflows
+    steps:
+      # The comment's step file, checked out from this repository at the commit the caller pinned, the same way as
+      # in the decide job: only the steps/ directory, no credentials kept, and skipped if either value is empty.
+      - name: Check out the step files
+        id: checkout
+        if: job.workflow_repository != '' && job.workflow_sha != ''
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .cipherstash-workflows
+          sparse-checkout: |
+            /steps/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Say that Push reviews are paused
+        id: comment
+        # A missing comment is cosmetic: it shows as a warning, never as a red check.
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DECISION: ${{ needs.decide.outputs.decision }}
+          REVIEW_AGENT: ${{ inputs.review-agent }}
+          PUSH_REVIEW_LIMIT: ${{ inputs.push-review-limit }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          # The comment's file, from this repository's checkout. Python's standard library only (3.10 features), so
+          # nothing is installed; tests/test_pause.py runs this file.
+          STEP_FILE: ${{ env.WORKFLOW_FILES }}/steps/pause.py
+        # Without a successful checkout of the file and the helper module beside it, no comment is posted: the step
+        # shows a warning and fails, which continue-on-error keeps from turning the check red.
+        run: |
+          if [[ "$CHECKOUT_OUTCOME" == success && -f "$STEP_FILE" && -f "${STEP_FILE%/*}/helpers.py" ]]; then
+            exec python3 "$STEP_FILE"
+          fi
+          echo "::warning::Could not get the pause comment's step files (checkout failed, or pause.py or helpers.py missing); no comment was posted, and Push reviews are still paused"
+          exit 1
+
+  # Records in the run that the routine trigger accepted a review request, for the Push review limit. The workflow
+  # keeps no state between runs, so a later Push request's settle job counts from the calling workflow's runs, read
+  # through the Actions jobs API: this job runs, and succeeds, only when the fire job reports sent, and its name says
+  # which kind of request was sent for which pull request. A green fire job alone cannot say that, because its send
+  # step has continue-on-error. steps/settle.py reads this name, so a change to it must change that file's SENT_JOB
+  # too; tests/test_push_review_limit.py builds its stub runs from this name. It holds no permissions and does nothing
+  # else.
+  record:
+    name: "sent: ${{ fromJSON(needs.decide.outputs.decision).kind }} request for pull request ${{ fromJSON(needs.decide.outputs.decision).pull_request.number }}"
+    needs: [decide, fire]
+    if: >-
+      ${{ !cancelled()
+      && needs.fire.result == 'success'
+      && needs.fire.outputs.sent == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Record that the review request was sent
+        run: echo "The routine trigger accepted the review request"
+
   # Adds a 👀 reaction to a comment command once its request has been sent, so the requester knows it was received.
-  # This is the only job that holds write permissions, and it sees only the decision. Reacting to a pull request's
+  # It and the pause job are the only jobs that hold write permissions, and it sees only the decision. Reacting to a pull request's
   # conversation comment uses the issue-comment reactions endpoint. GitHub documents it as needing "Issues: write",
   # but on a pull request's comment it answered HTTP 403 to a token with only that, in the first live comment command
   # (run 44665882864), so the job also holds `pull-requests: write`. The calling job must grant both, because a

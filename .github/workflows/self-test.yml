@@ -139,9 +139,12 @@ jobs:
       || startsWith(github.event.comment.body, format('@cipherstash-agent review{0}', fromJSON('"\n"')))
       || startsWith(github.event.comment.body, format('@cipherstash-agent review{0}', fromJSON('"\r\n"')))))
     # The review workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more,
-    # even one that will not run. Its react job uses issues: write and pull-requests: write, to add the 👀 reaction to a
-    # comment command, and its settle job uses contents: read, to compare commits for the unchanged-push check.
+    # even one that will not run. Its react job uses issues: write and pull-requests: write to add the 👀 reaction to a
+    # comment command, its settle job uses contents: read to compare commits for the unchanged-push check and
+    # actions: read to count the Push reviews sent, and its pause job uses pull-requests: write to say Push reviews are
+    # paused.
     permissions:
+      actions: read
       contents: read
       issues: write
       pull-requests: write
@@ -151,6 +154,9 @@ jobs:
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
       # A short settle wait, so a run for a push stays quick. Two pushes within a minute still test the superseded skip.
       settle-minutes: 1
+      # The highest Push review limit, so the count runs on every push here but never pauses a test, whose verify job
+      # would fail on the push-review-limit skip.
+      push-review-limit: 100
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}
       CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}
