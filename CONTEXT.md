@@ -36,6 +36,18 @@ _Avoid_: skipped push, look-back
 A push that leaves the pull request adding and removing the same lines, at the same places, as at the commit named by the review agent's last review attestation, when that commit is the commit before the push or an ancestor of it, and the pull request's base branch has not changed since that review started. Examples are a clean rebase, a clean merge of the base branch and an empty commit. After the settle wait it is skipped as `diff-unchanged`. With no such attestation, a push is never unchanged, and anything but a clear and complete answer from GitHub sends the review.
 _Avoid_: no-op push, trivial rebase
 
+**Push review limit**:
+How many Push requests are sent for a pull request before Push reviews pause (3 by default, set by the `push-review-limit` input, 0 for no limit). Only Push requests the routine trigger accepted count, so an **Unchanged push** never counts. The count starts again at 0 whenever a person asks for a review, the **Reset point**. A push past the limit is skipped as `push-review-limit`, and the first such skip since the reset point posts one **Pause comment**. Ready, comment command and requested reviewer requests are never limited.
+_Avoid_: quota, rate limit, cap
+
+**Reset point**:
+The last review request a person made for a pull request that was sent: a Ready request, a comment command or a requested reviewer. The **Push review limit** counts only the Push requests sent after it.
+_Avoid_: reset, resume
+
+**Pause comment**:
+The one comment the workflow posts on a pull request when its Push reviews first pause at the **Push review limit** after a **Reset point**. It says Push reviews are paused, and that a comment command gets another review.
+_Avoid_: limit notice, warning comment
+
 **Team member**:
 A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); with team authorization, the default, nobody else can cause a review.
 _Avoid_: member, collaborator, maintainer
