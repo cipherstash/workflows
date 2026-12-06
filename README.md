@@ -61,7 +61,7 @@ Punctuation straight after `review`, as in `@cipherstash-agent review!`, means t
 GitHub does not let you request a pull request's author as its reviewer.
 So on pull requests that `cipherstash-agent` opened, only Ready and the comment command can request a review.
 
-If a pull request is opened with `cipherstash-agent` already requested as a reviewer, GitHub sends both the `opened` event and a review request for the agent.
+If a pull request is opened with `cipherstash-agent` already requested as a reviewer, GitHub is expected to send both the `opened` event and a review request for the agent. This has not yet been confirmed by a live run (#45).
 When the agent is in the `opened` event's requested reviewers, the **Requested reviewer** request is the one that fires, so the pull request gets one review.
 The example caller does not start the workflow for that opening, and Ready itself skips it with the reason `review-agent-requested` when no earlier skip, such as `draft`, `bot` or `fork`, applies.
 The Requested reviewer request works on drafts too, so a draft opened with the agent requested is reviewed as well.
