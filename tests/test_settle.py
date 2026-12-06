@@ -20,13 +20,24 @@ from harness import (
 TOKEN = "ghs_unitTestSettleTokenThatMustNeverBePrinted01"
 HEAD = "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"
 NEWER = "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f"
+BEFORE = "1111111111111111111111111111111111111111"
 PULL_PATH = "/repos/cipherstash/example/pulls/42"
+
+
+def reviews_path(page):
+    """A page of the pull request's reviews, which the unchanged-push check reads after the pull request."""
+    return f"/repos/cipherstash/example/pulls/42/reviews?per_page=100&page={page}"
+
+
+REVIEWS_PATH = reviews_path(1)
+NO_REVIEWS = (200, "[]")
 PUSH = {
     "decision": "fire",
     "kind": "push",
     "requester": "octocat",
     "pull_request": {"number": 42, "url": "https://github.com/cipherstash/example/pull/42"},
     "react": False,
+    "before_sha": BEFORE,
     "head_sha": HEAD,
     "text": "Review pull request #42 in cipherstash/example: https://github.com/cipherstash/example/pull/42\n\n"
     "Kind of review request: push.",
@@ -38,11 +49,14 @@ def compact(value):
 
 
 def pull_request(state="open", draft=False, head=HEAD):
-    return (200, json.dumps({"number": 42, "state": state, "draft": draft, "head": {"sha": head}}))
+    return (
+        200,
+        json.dumps({"number": 42, "state": state, "draft": draft, "head": {"sha": head}, "base": {"ref": "main"}}),
+    )
 
 
 def inputs(**overrides):
-    env = {"GITHUB_TOKEN": TOKEN, "DECISION": compact(PUSH), "SETTLE_MINUTES": "0"}
+    env = {"GITHUB_TOKEN": TOKEN, "DECISION": compact(PUSH), "SETTLE_MINUTES": "0", "REVIEW_AGENT": "cipherstash-agent"}
     env.update(overrides)
     return env
 
@@ -72,14 +86,17 @@ class SettleTest(unittest.TestCase):
 
 class GivenThePullRequestIsUnchanged(SettleTest):
     def test_the_push_request_is_passed_on(self):
-        result = self.settle({PULL_PATH: pull_request()})
+        result = self.settle({PULL_PATH: pull_request(), REVIEWS_PATH: NO_REVIEWS})
         self.assertEqual(self.decision(result), PUSH)
         self.assertEqual(result.errors(), [])
+        self.assertEqual(result.warnings(), [])
         self.assertEqual(result.summary, "Claude review: requested (push, by @octocat, pull request #42)\n")
 
     def test_the_pull_request_is_read_once_with_the_jobs_token(self):
-        self.settle({PULL_PATH: pull_request()})
-        self.assertEqual(self.stub.paths(), [PULL_PATH])
+        self.settle({PULL_PATH: pull_request(), REVIEWS_PATH: NO_REVIEWS})
+        self.assertEqual(self.stub.paths(), [PULL_PATH, REVIEWS_PATH])
+        for _, _, headers in self.stub.requests:
+            self.assertEqual(headers.get("Authorization"), f"Bearer {TOKEN}")
         _, _, headers = self.stub.requests[0]
         self.assertEqual(headers.get("Authorization"), f"Bearer {TOKEN}")
         self.assertEqual(headers.get("Accept"), "application/vnd.github+json")
@@ -231,6 +248,326 @@ class GivenADecisionThatCannotBeChecked(SettleTest):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assert_failed(result, "repository")
                 self.assertEqual(stub.paths(), [])
+
+
+# The unchanged-push check. After the settle wait, a push that still leaves the pull request adding and removing the
+# same lines, at the same places, as at the commit the review agent's last review attestation names, is skipped.
+REVIEWED = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+OTHER = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+UNCHANGED = {"decision": "skip", "reason": "diff-unchanged"}
+
+
+def compare_path(base, head):
+    return f"/repos/cipherstash/example/compare/{base}...{head}"
+
+
+def review(commit, body, login="cipherstash-agent"):
+    return {"user": {"login": login}, "commit_id": commit, "body": body, "state": "COMMENTED"}
+
+
+def attestation(commit, login="cipherstash-agent", named=None):
+    """A review attestation, as the review agent posts one: it names the reviewed commit by its short id."""
+    short = (named or commit)[:7]
+    body = (
+        f"## Review attestation\n\nReviewed `{short}` · posted from Claude Code · `claude-opus-5` · effort medium\n\n"
+        "**Findings (0):** none."
+    )
+    return review(commit, body, login)
+
+
+def reviews(*items):
+    return (200, json.dumps(list(items)))
+
+
+def ancestry(status, behind_by=0):
+    """GitHub's comparison of the attested commit with the commit before the push: "ahead" means the attested commit
+    is an ancestor of the commit before the push."""
+    return (200, json.dumps({"status": status, "ahead_by": 1, "behind_by": behind_by, "files": []}))
+
+
+def changed_file(patch, filename="src/keys.py", status="modified", sha="5" * 40):
+    return {"filename": filename, "status": status, "sha": sha, "changes": 2, "patch": patch}
+
+
+def changes(*files):
+    """GitHub's comparison of the base branch with a commit: the pull request's changes at that commit."""
+    return (200, json.dumps({"status": "ahead", "ahead_by": 1, "behind_by": 0, "files": list(files)}))
+
+
+# The pull request's one edit, as the review agent reviewed it: a check added in rotate().
+EDIT = "@@ -10,6 +10,7 @@ def rotate():\n     key = load()\n     audit(key)\n+    check(key)\n     return key\n"
+# The same edit after a clean rebase: the base branch added lines above it, so only the line numbers moved.
+EDIT_MOVED_DOWN = EDIT.replace("@@ -10,6 +10,7 @@", "@@ -14,6 +14,7 @@")
+# A different edit at the same place.
+EDIT_CHANGED = EDIT.replace("+    check(key)", "+    check(key, strict=True)")
+# The same added line, in another function of the same file.
+EDIT_IN_ANOTHER_FUNCTION = (
+    "@@ -30,6 +30,7 @@ def revoke():\n     key = find()\n     forget(key)\n+    check(key)\n     return key\n"
+)
+
+
+def routes(*extra, attested=BEFORE, at_attested=EDIT, at_head=EDIT_MOVED_DOWN):
+    """The answers for a push whose last review attestation names attested: the pull request, its reviews, and its
+    changes at attested and at the commit after the push."""
+    table = {
+        PULL_PATH: pull_request(),
+        REVIEWS_PATH: reviews(attestation(attested)),
+        compare_path("main", attested): changes(changed_file(at_attested)),
+        compare_path("main", HEAD): changes(changed_file(at_head)),
+    }
+    for path, answer in extra:
+        table[path] = answer
+    return table
+
+
+class UnchangedPushTest(SettleTest):
+    def assert_unchanged(self, result):
+        self.assertEqual(self.decision(result), UNCHANGED)
+        # An unchanged push is an expected outcome: the run stays green and quiet.
+        self.assertEqual(result.errors(), [])
+        self.assertEqual(result.warnings(), [])
+        self.assertEqual(result.summary, "Claude review: skipped (diff-unchanged)\n")
+
+    def assert_sent(self, result, warning=None):
+        self.assertEqual(self.decision(result), PUSH)
+        self.assertEqual(result.errors(), [])
+        if warning is None:
+            self.assertEqual(result.warnings(), [])
+        else:
+            self.assertEqual(len(result.warnings()), 1, result.stdout)
+            self.assertIn(warning, result.warnings()[0])
+            self.assertIn("the review is requested", result.warnings()[0])
+        self.assertEqual(result.summary, "Claude review: requested (push, by @octocat, pull request #42)\n")
+
+
+class GivenAPushThatChangesNothing(UnchangedPushTest):
+    def test_a_clean_rebase_is_skipped(self):
+        # The last review covered the commit before the push; the rebase only moved the edit's line numbers.
+        self.assert_unchanged(self.settle(routes()))
+
+    def test_a_clean_merge_of_the_base_branch_is_skipped(self):
+        # The base branch changed another file; the pull request's own changes are the same.
+        merged = routes(at_head=EDIT)
+        self.assert_unchanged(self.settle(merged))
+
+    def test_an_empty_commit_is_skipped(self):
+        self.assert_unchanged(self.settle(routes(at_head=EDIT)))
+
+    def test_a_push_matching_an_earlier_reviewed_commit_is_skipped(self):
+        # The attestation names an ancestor of the commit before the push, and the pull request's changes are those
+        # it reviewed: say a push that changed a line and the push that changed it back.
+        table = routes((compare_path(REVIEWED, BEFORE), ancestry("ahead")), attested=REVIEWED)
+        self.assert_unchanged(self.settle(table))
+
+    def test_the_last_attestation_counts_even_after_later_reviews_without_one(self):
+        table = routes()
+        table[REVIEWS_PATH] = reviews(attestation(OTHER), attestation(BEFORE), review(BEFORE, ""))
+        self.assert_unchanged(self.settle(table))
+
+    def test_the_review_agents_login_is_matched_ignoring_case(self):
+        table = routes()
+        table[REVIEWS_PATH] = reviews(attestation(BEFORE, login="CipherStash-Agent"))
+        self.assert_unchanged(self.settle(table))
+
+    def test_the_pull_requests_changes_are_read_against_its_base_branch(self):
+        self.settle(routes())
+        self.assertEqual(
+            self.stub.paths(),
+            [PULL_PATH, REVIEWS_PATH, compare_path("main", BEFORE), compare_path("main", HEAD)],
+        )
+
+
+class GivenAPushThatChangesSomething(UnchangedPushTest):
+    def test_a_code_change_is_sent(self):
+        self.assert_sent(self.settle(routes(at_head=EDIT_CHANGED)))
+
+    def test_a_rebase_that_also_changes_code_is_sent(self):
+        self.assert_sent(self.settle(routes(at_head=EDIT_CHANGED.replace("-10,6 +10,7", "-14,6 +14,7"))))
+
+    def test_the_same_edit_moved_to_another_function_is_sent(self):
+        self.assert_sent(self.settle(routes(at_head=EDIT_IN_ANOTHER_FUNCTION)))
+
+    def test_a_new_file_is_sent(self):
+        table = routes()
+        table[compare_path("main", HEAD)] = changes(
+            changed_file(EDIT_MOVED_DOWN), changed_file("@@ -0,0 +1 @@\n+x = 1\n", "src/new.py", "added")
+        )
+        self.assert_sent(self.settle(table))
+
+    def test_a_rename_with_no_content_change_is_sent(self):
+        table = routes()
+        renamed = {**changed_file(EDIT_MOVED_DOWN), "filename": "src/rotation.py", "status": "renamed"}
+        table[compare_path("main", HEAD)] = changes({**renamed, "previous_filename": "src/keys.py"})
+        self.assert_sent(self.settle(table))
+
+    def test_a_changed_binary_file_is_sent(self):
+        # GitHub gives no patch for a binary file, only its contents' id.
+        binary = {"filename": "logo.png", "status": "modified", "changes": 0}
+        table = routes()
+        table[compare_path("main", BEFORE)] = changes({**binary, "sha": "6" * 40})
+        table[compare_path("main", HEAD)] = changes({**binary, "sha": "7" * 40})
+        self.assert_sent(self.settle(table))
+
+    def test_an_unchanged_binary_file_is_skipped(self):
+        binary = {"filename": "logo.png", "status": "modified", "changes": 0, "sha": "6" * 40}
+        table = routes()
+        table[compare_path("main", BEFORE)] = changes(binary)
+        table[compare_path("main", HEAD)] = changes(binary)
+        self.assert_unchanged(self.settle(table))
+
+    def test_a_code_push_superseded_by_a_clean_rebase_is_sent(self):
+        # The review covered REVIEWED. A code push from REVIEWED to BEFORE was superseded during its settle wait, and
+        # this push rebased BEFORE cleanly. Against BEFORE nothing changed; against the reviewed commit the code did.
+        table = routes(
+            (compare_path(REVIEWED, BEFORE), ancestry("ahead")),
+            (compare_path("main", BEFORE), changes(changed_file(EDIT_CHANGED))),
+            attested=REVIEWED,
+            at_head=EDIT_CHANGED.replace("-10,6 +10,7", "-14,6 +14,7"),
+        )
+        self.assert_sent(self.settle(table))
+        self.assertNotIn(compare_path("main", BEFORE), self.stub.paths())
+
+
+class GivenNoVerifiedReviewBaseline(UnchangedPushTest):
+    def assert_sent_without_comparing(self, result):
+        self.assert_sent(result)
+        self.assertFalse(
+            [path for path in self.stub.paths() if path.startswith(compare_path("main", ""))],
+            "the pull request's changes were compared without a verified baseline",
+        )
+
+    def test_no_attestation_is_sent(self):
+        table = routes()
+        table[REVIEWS_PATH] = NO_REVIEWS
+        self.assert_sent_without_comparing(self.settle(table))
+
+    def test_an_unreviewed_code_push_superseded_by_an_empty_commit_is_sent(self):
+        # The commit before the push had no review, so matching it proves nothing.
+        table = routes(at_head=EDIT)
+        table[REVIEWS_PATH] = reviews(review(BEFORE, "Looks fine to me"), review(BEFORE, ""))
+        self.assert_sent_without_comparing(self.settle(table))
+
+    def test_an_attestation_by_another_account_is_ignored(self):
+        table = routes(at_head=EDIT)
+        table[REVIEWS_PATH] = reviews(attestation(BEFORE, login="mallory"))
+        self.assert_sent_without_comparing(self.settle(table))
+
+    def test_an_attestation_naming_a_commit_that_is_not_an_ancestor_is_sent(self):
+        for status in ("behind", "diverged"):
+            with self.subTest(status=status):
+                table = routes((compare_path(REVIEWED, BEFORE), ancestry(status, behind_by=2)), attested=REVIEWED)
+                self.assert_sent_without_comparing(self.settle(table))
+
+    def test_an_attestation_naming_the_commit_after_the_push_is_sent(self):
+        table = routes((compare_path(HEAD, BEFORE), ancestry("behind", behind_by=1)), attested=HEAD)
+        self.assert_sent_without_comparing(self.settle(table))
+
+    def test_an_attestation_whose_review_is_on_another_commit_is_sent(self):
+        # The text names one commit and the review was posted on another, so which one was reviewed is not clear.
+        table = routes()
+        table[REVIEWS_PATH] = reviews(attestation(BEFORE, named=OTHER))
+        self.assert_sent_without_comparing(self.settle(table))
+
+    def test_a_decision_without_a_commit_before_the_push_is_sent_without_reading_reviews(self):
+        for before in (None, "abc", "ABCDEF" + BEFORE[6:]):
+            with self.subTest(before_sha=before):
+                result = self.settle(routes(), DECISION=compact({**PUSH, "before_sha": before}))
+                self.assertEqual(self.decision(result), json.loads(compact({**PUSH, "before_sha": before})))
+                self.assertEqual(result.warnings(), [])
+                self.assertEqual(self.stub.paths(), [PULL_PATH])
+
+    def test_a_skip_after_the_wait_is_made_before_any_review_is_read(self):
+        for pull in (pull_request(state="closed"), pull_request(draft=True), pull_request(head=NEWER)):
+            with self.subTest(pull=pull):
+                table = routes()
+                table[PULL_PATH] = pull
+                self.settle(table)
+                self.assertEqual(self.stub.paths(), [PULL_PATH])
+
+
+class GivenTheComparisonCannotBeMade(UnchangedPushTest):
+    """Anything but a clear and complete answer sends the review, with a warning: an extra review costs less than a
+    missed one."""
+
+    def test_the_reviews_cannot_be_read(self):
+        for answer in ((500, "{}"), (404, "{}"), (200, "not json"), (200, "{}"), (200, "[7]"), StubServer.DROP):
+            with self.subTest(answer=answer):
+                table = routes()
+                table[REVIEWS_PATH] = answer
+                self.assert_sent(self.settle(table), "the pull request's reviews")
+
+    def test_more_reviews_than_the_check_reads(self):
+        table = routes()
+        page = [review(BEFORE, "") for _ in range(100)]
+        for number in range(1, 6):
+            table[reviews_path(number)] = reviews(*page)
+        self.assert_sent(self.settle(table), "more reviews than the 500")
+        self.assertNotIn(reviews_path(6), self.stub.paths())
+
+    def test_reviews_on_a_second_page_are_read(self):
+        table = routes()
+        table[REVIEWS_PATH] = reviews(*[review(OTHER, "") for _ in range(100)])
+        table[reviews_path(2)] = reviews(attestation(BEFORE))
+        self.assert_unchanged(self.settle(table))
+
+    def test_the_ancestry_cannot_be_read(self):
+        for answer in ((404, "{}"), (500, "{}"), (200, "not json"), (200, "{}"), StubServer.DROP):
+            with self.subTest(answer=answer):
+                table = routes((compare_path(REVIEWED, BEFORE), answer), attested=REVIEWED)
+                self.assert_sent(self.settle(table), "comparison")
+
+    def test_the_pull_requests_changes_cannot_be_read(self):
+        failures = (
+            (500, "{}"),
+            (404, "{}"),
+            (200, "not json"),
+            (200, "[]"),
+            (200, json.dumps({"status": "ahead"})),
+            (200, json.dumps({"files": "none"})),
+            (200, json.dumps({"files": [7]})),
+            (200, json.dumps({"files": [{"status": "modified", "patch": EDIT}]})),
+            StubServer.DROP,
+        )
+        for path in (compare_path("main", BEFORE), compare_path("main", HEAD)):
+            for answer in failures:
+                with self.subTest(path=path, answer=answer):
+                    table = routes()
+                    table[path] = answer
+                    self.assert_sent(self.settle(table), "comparison")
+
+    def test_a_truncated_comparison(self):
+        # GitHub lists at most 300 files in a comparison, so a list that long may be cut off.
+        many = [changed_file(EDIT, f"src/file{number}.py") for number in range(300)]
+        table = routes()
+        table[compare_path("main", BEFORE)] = changes(*many)
+        table[compare_path("main", HEAD)] = changes(*many)
+        self.assert_sent(self.settle(table), "300")
+
+    def test_a_file_with_neither_a_patch_nor_a_contents_id(self):
+        table = routes()
+        table[compare_path("main", HEAD)] = changes({"filename": "src/keys.py", "status": "modified", "changes": 2})
+        table[compare_path("main", BEFORE)] = changes({"filename": "src/keys.py", "status": "modified", "changes": 2})
+        self.assert_sent(self.settle(table), "comparison")
+
+    def test_a_patch_whose_hunk_header_cannot_be_read(self):
+        table = routes(at_attested="@@ broken @@\n+x\n", at_head="@@ broken @@\n+x\n")
+        self.assert_sent(self.settle(table), "comparison")
+
+    def test_a_pull_request_without_a_base_branch(self):
+        table = routes()
+        table[PULL_PATH] = (200, json.dumps({"state": "open", "draft": False, "head": {"sha": HEAD}}))
+        self.assert_sent(self.settle(table), "base branch")
+
+    def test_no_review_agent(self):
+        for agent in ("", None, "not a login!"):
+            with self.subTest(agent=agent):
+                self.assert_sent(self.settle(routes(), REVIEW_AGENT=agent), "review agent")
+
+    def test_an_answer_that_never_ends(self):
+        table = routes()
+        table[compare_path("main", HEAD)] = StubServer.DRIP
+        result = self.settle(table, substitutions={"TOTAL_SECONDS = 30": "TOTAL_SECONDS = 0.5"})
+        self.assert_sent(result, "TotalTimeout")
 
 
 class GivenTheStepAsTheWorkflowWritesIt(unittest.TestCase):

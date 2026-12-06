@@ -2,11 +2,13 @@
 comment command, that the comment got the review workflow's 👀 reaction, then waits for the stub's reply on the pull
 request.
 
-A push that the review workflow's settle wait skipped (superseded by a newer push, or its pull request made a draft or
-closed during the wait) passes with a notice and no reply to wait for. The skip passes only when the settle job's own
-decision (SETTLE_DECISION) is that skip, so the same skip from the decide job fails, and only when the pull request
-(PULL_REQUEST_NUMBER), read once, is in the state the skip names: its head is no longer the commit after the push
-(PUSHED_COMMIT), it is a draft, or it is not open. So a settle wait that skips every push fails.
+A push that the review workflow's settle wait skipped (superseded by a newer push, its pull request made a draft or
+closed during the wait, or unchanged since the last reviewed commit) passes with a notice and no reply to wait for. The
+skip passes only when the settle job's own decision (SETTLE_DECISION) is that skip, so the same skip from the decide
+job fails, and only when the pull request (PULL_REQUEST_NUMBER), read once, is in the state the skip names: its head is
+no longer the commit after the push (PUSHED_COMMIT), it is a draft, it is not open, or, for an unchanged push, it is
+still open and ready at the commit after the push. So a settle wait that skips every push as superseded, draft or
+closed fails.
 
 Otherwise passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the
 marker `integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`),
@@ -68,15 +70,17 @@ KINDS = {
 }
 # HTTP statuses that reading the comments again cannot fix: the token or the pull request is wrong.
 REFUSED = (401, 403, 404)
-# The skips the settle wait makes of a push: a newer push superseded it, or the pull request was made a draft or closed
-# during the wait. They are the review workflow working as designed, and pass, but only when the settle job made them:
+# The skips the settle wait makes of a push: a newer push superseded it, the pull request was made a draft or closed
+# during the wait, or the push left the pull request adding and removing what it did at the last reviewed commit, such
+# as a clean rebase. They are the review workflow working as designed, and pass, but only when the settle job made them:
 # the decide job also skips a draft or closed pull request, and for a push the self-test tests, that is a fault.
-SETTLED = ("superseded", "draft", "closed")
+SETTLED = ("superseded", "draft", "closed", "diff-unchanged")
 # What happens next after each settle skip, for the notice.
 NOT_REVIEWED = {
     "superseded": "a newer push came, whose run is tested unless its own request is skipped too",
     "draft": "the pull request was made a draft, and is reviewed again when it is marked ready",
     "closed": "the pull request was closed",
+    "diff-unchanged": "the push changed nothing the last review did not already cover, such as a clean rebase",
 }
 
 
@@ -253,6 +257,8 @@ def settled_state(token: str, reason: str) -> None:
         "superseded": head.get("sha") != pushed,
         "draft": pull.get("draft") is True,
         "closed": pull.get("state") != "open",
+        # The settle job compared only a pull request still open and ready at the commit after the push.
+        "diff-unchanged": pull.get("state") == "open" and pull.get("draft") is False and head.get("sha") == pushed,
     }
     if not holds.get(reason, False):
         raise Failed(

@@ -641,7 +641,12 @@ SETTLED_STATE = {
     "superseded": {"state": "open", "draft": False, "head": {"sha": NEWER}},
     "draft": {"state": "open", "draft": True, "head": {"sha": PUSHED}},
     "closed": {"state": "closed", "draft": False, "head": {"sha": PUSHED}},
+    # An unchanged push leaves the pull request open and ready, at the commit after the push.
+    "diff-unchanged": {"state": "open", "draft": False, "head": {"sha": PUSHED}},
 }
+# A pull request in none of the states above but superseded, and one in that state alone.
+UNSETTLED = {"state": "open", "draft": False, "head": {"sha": PUSHED}}
+SUPERSEDED_ONLY = {"state": "open", "draft": False, "head": {"sha": NEWER}}
 
 
 class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
@@ -675,11 +680,16 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
                 self.assertIn(notice, result.stdout)
 
     def test_a_skip_fails_when_the_pull_request_is_not_in_the_state_it_names(self):
-        unchanged = {"state": "open", "draft": False, "head": {"sha": PUSHED}}
         for reason in SETTLED_STATE:
             with self.subTest(reason=reason):
-                result = self.settled(reason, unchanged)
+                # An unchanged push's pull request is the one state the others are not in.
+                result = self.settled(reason, SUPERSEDED_ONLY if reason == "diff-unchanged" else UNSETTLED)
                 self.assert_failed(result, f"skipped the push as {reason}")
+
+    def test_an_unchanged_skip_fails_when_the_pull_request_was_made_a_draft_or_closed(self):
+        for pull in ({**UNSETTLED, "draft": True}, {**UNSETTLED, "state": "closed"}):
+            with self.subTest(pull=pull):
+                self.assert_failed(self.settled("diff-unchanged", pull), "skipped the push as diff-unchanged")
 
     def test_a_skip_fails_when_the_pull_request_cannot_be_read(self):
         for reason in SETTLED_STATE:
@@ -700,7 +710,7 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
     def test_a_draft_closed_or_superseded_skip_that_the_settle_job_did_not_make_fails(self):
         # The decide job's skip: the settle job did not run, so its output is empty. Or the settle job's decision is
         # not the final one. Either is a fault in the request decision or the review workflow, not the settle wait.
-        for reason in ("superseded", "draft", "closed"):
+        for reason in ("superseded", "draft", "closed", "diff-unchanged"):
             for settled in ("", "not json", json.dumps({"decision": "skip", "reason": "settle-check-failed"})):
                 with self.subTest(reason=reason, settled=settled):
                     skip = json.dumps({"decision": "skip", "reason": reason})
