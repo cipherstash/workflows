@@ -28,7 +28,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
 from helpers import Unreachable, error, github_headers, output, report_summary, send, summary, warning
 
@@ -60,9 +60,9 @@ LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 # the commit it reviewed, by an id of at least 7 hex characters, on a line of its own starting "Reviewed `<id>`".
 ATTESTATION = re.compile(r"\A\s*## Review attestation[ \t]*\r?\n")
 REVIEWED = re.compile(r"^Reviewed `([0-9a-f]{7,40})`", re.M)
-# A hunk header of a unified diff. The line numbers are dropped; the section heading after it (the function or block
-# the hunk is in, as git finds it) is kept.
-HUNK = re.compile(r"@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@(.*)")
+# A hunk header of a unified diff: the hunk's first line and number of lines before the change, then after it, then
+# the section heading (the function or block the hunk is in, as git finds it).
+HUNK = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,[0-9]+)? @@(.*)")
 
 
 class CheckFailed(Exception):
@@ -199,41 +199,140 @@ def is_ancestor(token: str, commit: str, descendant: str) -> bool:
     return status in ("ahead", "identical")
 
 
-def hunks(patch: str, what: str) -> tuple[str, ...]:
-    """A file's patch with the line numbers taken out of its hunk headers, so an edit that only moved up or down the
-    file reads the same. The section headings and the context lines stay: they place each edit."""
-    lines = []
+class Hunk(NamedTuple):
+    """One hunk of a file's patch: where it starts in the file before the change (its first line, counting from 1),
+    how many lines of that file it spans, and its text with the line numbers taken out of its header. The section
+    heading and the context lines stay in the text: they place the edit."""
+
+    start: int
+    length: int
+    text: tuple[str, ...]
+
+
+class Edit(NamedTuple):
+    """One run of removed and added lines in a patch: the first line it removes, or for lines only added the line they
+    go before, in the file before the change; how many lines it removes; and how many lines it adds."""
+
+    start: int
+    removed: int
+    added: int
+
+
+def hunks(patch: str, what: str) -> tuple[Hunk, ...]:
+    """A file's patch, hunk by hunk, or Unclear if it cannot be read."""
+    if not patch:
+        return ()
+    found: list[Hunk] = []
+    start = length = 0
+    text: list[str] = []
     for line in patch.split("\n"):
         # A line of a hunk starts with " ", "+", "-" or "\", so a line starting "@@" is a hunk header.
         if not line.startswith("@@"):
-            lines.append(line)
+            if not found and not text:
+                raise Unclear(f"{what} has a patch that does not start with a hunk header")
+            text.append(line)
             continue
         header = HUNK.fullmatch(line)
         if header is None:
             raise Unclear(f"{what} has a patch whose hunk header cannot be read")
-        lines.append("@@" + header.group(1))
-    if patch and not lines[0].startswith("@@"):
-        raise Unclear(f"{what} has a patch that does not start with a hunk header")
-    return tuple(lines)
+        if text:
+            found.append(Hunk(start, length, tuple(text)))
+        start = int(header.group(1))
+        length = 1 if header.group(2) is None else int(header.group(2))
+        text = ["@@" + header.group(3)]
+    if text:
+        found.append(Hunk(start, length, tuple(text)))
+    return tuple(found)
 
 
-def changes_at(token: str, base: str, commit: str) -> dict[str, tuple[Any, ...]]:
+def edits(found: tuple[Hunk, ...]) -> list[Edit]:
+    """The runs of removed and added lines in a file's hunks, with where each is in the file before the change."""
+    runs: list[Edit] = []
+    for hunk in found:
+        # A hunk that spans no line of the file before the change comes after its start line, not at it.
+        line = hunk.start if hunk.length else hunk.start + 1
+        run: Edit | None = None
+        for text in hunk.text[1:]:
+            kind = text[:1]
+            if kind in ("-", "+"):
+                run = run or Edit(line, 0, 0)
+                run = run._replace(removed=run.removed + 1) if kind == "-" else run._replace(added=run.added + 1)
+                if kind == "-":
+                    line += 1
+                continue
+            if kind == "\\":
+                # "\ No newline at end of file" is about the line before it, not a line of its own.
+                continue
+            if run is not None:
+                runs.append(run)
+                run = None
+            line += 1
+        if run is not None:
+            runs.append(run)
+    return runs
+
+
+def lines_of(hunk: Hunk) -> tuple[int, int]:
+    """The lines of the file before the change that a hunk spans, as the first and the one after the last. A hunk that
+    spans none sits just after its start line."""
+    first = hunk.start if hunk.length else hunk.start + 1
+    return first, first + hunk.length
+
+
+def moved_by(base_edits: list[Edit], hunk: Hunk) -> int:
+    """How many lines the base branch's edits moved a pull request's hunk down the file (up, if negative), or Unclear
+    if one of them is in the lines the hunk spans, so where the hunk went cannot be told."""
+    first, end = lines_of(hunk)
+    shift = 0
+    for edit in base_edits:
+        # Two runs of lines only added, at the same place, are in each other's way: which comes first is not clear.
+        same_gap = edit.removed == 0 and hunk.length == 0 and edit.start == first
+        if edit.start + edit.removed <= first and not same_gap:
+            shift += edit.added - edit.removed
+        elif not (edit.start >= end and not same_gap):
+            raise Unclear("the base branch changed lines that an edit of the pull request spans")
+    return shift
+
+
+class Changes(NamedTuple):
+    """What the pull request adds and removes at a commit, from GitHub's comparison of the base branch with it: the
+    base branch commit the comparison starts from (the merge base), and file by file, its status, the name it had
+    before a rename, and its patch's hunks or its contents' id."""
+
+    merge_base: str
+    files: dict[str, tuple[Any, ...]]
+
+
+def comparison_files(token: str, path: str, what: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """GitHub's comparison at path, and the files it lists, or Unclear if it is not a clear and complete list."""
+    comparison = read(token, path, what, MAX_COMPARISON_BYTES)
+    files = comparison.get("files") if isinstance(comparison, dict) else None
+    if not isinstance(comparison, dict) or not isinstance(files, list):
+        raise Unclear(f"GitHub's answer for {what} lists no files")
+    if len(files) >= MAX_FILES:
+        raise Unclear(f"{what} lists {len(files)} files, and GitHub lists at most {MAX_FILES}, so it may be cut off")
+    names = set()
+    for file in files:
+        name = file.get("filename") if isinstance(file, dict) else None
+        status = file.get("status") if isinstance(file, dict) else None
+        if not isinstance(name, str) or not isinstance(status, str) or name in names:
+            raise Unclear(f"GitHub's answer for {what} was not a list of changed files")
+        names.add(name)
+    return comparison, files
+
+
+def changes_at(token: str, base: str, commit: str) -> Changes:
     """What the pull request adds and removes at commit, file by file, from GitHub's comparison of the base branch with
     it, or Unclear if that comparison is not clear and complete."""
     what = f"the comparison of the base branch with commit {commit}"
     path = f"compare/{urllib.parse.quote(base, safe='/')}...{commit}"
-    comparison = read(token, path, what, MAX_COMPARISON_BYTES)
-    files = comparison.get("files") if isinstance(comparison, dict) else None
-    if not isinstance(files, list):
-        raise Unclear(f"GitHub's answer for {what} lists no files")
-    if len(files) >= MAX_FILES:
-        raise Unclear(f"{what} lists {len(files)} files, and GitHub lists at most {MAX_FILES}, so it may be cut off")
+    comparison, files = comparison_files(token, path, what)
+    merge_base = comparison.get("merge_base_commit")
+    merge_base_sha = merge_base.get("sha") if isinstance(merge_base, dict) else None
+    if not isinstance(merge_base_sha, str) or not COMMIT.fullmatch(merge_base_sha):
+        raise Unclear(f"GitHub's answer for {what} names no merge base")
     changes: dict[str, tuple[Any, ...]] = {}
     for file in files:
-        name = file.get("filename") if isinstance(file, dict) else None
-        status = file.get("status") if isinstance(file, dict) else None
-        if not isinstance(file, dict) or not isinstance(name, str) or not isinstance(status, str) or name in changes:
-            raise Unclear(f"GitHub's answer for {what} was not a list of changed files")
         patch = file.get("patch")
         contents = file.get("sha")
         if isinstance(patch, str):
@@ -245,8 +344,60 @@ def changes_at(token: str, base: str, commit: str) -> dict[str, tuple[Any, ...]]
         else:
             raise Unclear(f"{what} gives neither a patch nor the contents of a changed file")
         # A rename counts as a change, so the name it had goes in too.
-        changes[name] = (status, file.get("previous_filename"), content)
-    return changes
+        changes[file["filename"]] = (file["status"], file.get("previous_filename"), content)
+    return Changes(merge_base_sha, changes)
+
+
+def without_lines(changes: Changes) -> dict[str, tuple[Any, ...]]:
+    """The changes with every hunk's line numbers left out, so an edit that only moved up or down the file reads the
+    same."""
+    return {
+        name: (status, previous, (kind, tuple(hunk.text for hunk in value) if kind == "patch" else value))
+        for name, (status, previous, (kind, value)) in changes.files.items()
+    }
+
+
+def base_edits(token: str, start: str, end: str) -> dict[str, list[Edit] | None]:
+    """What the base branch changed from its commit start to its commit end, file by file: the runs of lines it
+    changed, or None for a file it added, removed or renamed, or one GitHub gives no patch for, whose lines' moves
+    cannot be told. Unclear if the comparison is not clear and complete, or end is not ahead of start on the base
+    branch's history, so the comparison is not what the base branch changed."""
+    what = f"the comparison of base branch commit {start} with {end}"
+    comparison, files = comparison_files(token, f"compare/{start}...{end}", what)
+    if comparison.get("status") != "ahead":
+        raise Unclear(f"the base branch at {end} is not ahead of the base branch at {start}, so {what} is not clear")
+    changed: dict[str, list[Edit] | None] = {}
+    for file in files:
+        patch = file.get("patch")
+        if file["status"] == "modified" and isinstance(patch, str):
+            changed[file["filename"]] = edits(hunks(patch, what))
+            continue
+        changed[file["filename"]] = None
+        previous = file.get("previous_filename")
+        if isinstance(previous, str):
+            changed[previous] = None
+    return changed
+
+
+def same_places(token: str, reviewed: Changes, pushed: Changes) -> bool:
+    """Whether each hunk of the pull request is at the same place in the file before the change at the reviewed commit
+    and at the commit after the push, given what the base branch changed between their merge bases, or Unclear."""
+    if reviewed.merge_base == pushed.merge_base:
+        moved: dict[str, list[Edit] | None] = {}
+    else:
+        moved = base_edits(token, reviewed.merge_base, pushed.merge_base)
+    for name, (_, previous, (kind, before)) in reviewed.files.items():
+        if kind != "patch":
+            continue
+        after = pushed.files[name][2][1]
+        # The hunks' start lines are in the file before the pull request's change: the one it renamed, if it did.
+        changed = moved.get(previous if isinstance(previous, str) else name, [])
+        if changed is None:
+            raise Unclear(f"the base branch added, removed or renamed {name}, or GitHub gives no patch for it")
+        for old, new in zip(before, after, strict=True):
+            if new.start != old.start + moved_by(changed, old):
+                return False
+    return True
 
 
 def unchanged(token: str, decision: dict[str, Any], number: int, head_sha: str, pull: dict[str, Any]) -> bool:
@@ -269,7 +420,13 @@ def unchanged(token: str, decision: dict[str, Any], number: int, head_sha: str, 
     if not is_ancestor(token, attested, before):
         print(f"The last reviewed commit, {attested}, is not the commit before the push or an ancestor of it")
         return False
-    return changes_at(token, base_ref, attested) == changes_at(token, base_ref, head_sha)
+    reviewed = changes_at(token, base_ref, attested)
+    pushed = changes_at(token, base_ref, head_sha)
+    if without_lines(reviewed) != without_lines(pushed):
+        return False
+    # The same edits, but each must also be where it was: the same lines around it can appear more than once in a
+    # function, so the lines a base branch update added or removed above it are the only move allowed.
+    return same_places(token, reviewed, pushed)
 
 
 def settle(token: str, value: str, minutes: str) -> dict[str, Any]:

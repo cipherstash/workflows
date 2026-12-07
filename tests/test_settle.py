@@ -289,9 +289,28 @@ def changed_file(patch, filename="src/keys.py", status="modified", sha="5" * 40)
     return {"filename": filename, "status": status, "sha": sha, "changes": 2, "patch": patch}
 
 
-def changes(*files):
-    """GitHub's comparison of the base branch with a commit: the pull request's changes at that commit."""
-    return (200, json.dumps({"status": "ahead", "ahead_by": 1, "behind_by": 0, "files": list(files)}))
+# The base branch's commit the pull request started from, and the newer one a rebase or a merge of the base branch
+# moved it to: the merge bases of GitHub's comparisons of the base branch with the reviewed commit and with the commit
+# after the push.
+BASE = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+NEWER_BASE = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+
+
+def changes(*files, merge_base=BASE, status="ahead"):
+    """GitHub's comparison of the base branch with a commit: the pull request's changes at that commit, from the merge
+    base. Also GitHub's comparison of one base branch commit with a newer one, which is what the base branch changed."""
+    return (
+        200,
+        json.dumps(
+            {
+                "status": status,
+                "ahead_by": 1,
+                "behind_by": 0,
+                "merge_base_commit": {"sha": merge_base},
+                "files": list(files),
+            }
+        ),
+    )
 
 
 # The pull request's one edit, as the review agent reviewed it: a check added in rotate().
@@ -304,17 +323,37 @@ EDIT_CHANGED = EDIT.replace("+    check(key)", "+    check(key, strict=True)")
 EDIT_IN_ANOTHER_FUNCTION = (
     "@@ -30,6 +30,7 @@ def revoke():\n     key = find()\n     forget(key)\n+    check(key)\n     return key\n"
 )
+# The same edit moved into a second copy of the same block further down rotate(): the same lines around it and the
+# same function, so only its line numbers tell it from EDIT.
+EDIT_IN_AN_IDENTICAL_BLOCK = EDIT.replace("@@ -10,6 +10,7 @@", "@@ -30,6 +30,7 @@")
+# What the base branch changed from BASE to NEWER_BASE: 4 lines added near the top of the pull request's file, above its
+# edit, so a clean rebase moves the edit down by 4.
+BASE_ADDS_FOUR_LINES_ABOVE = changed_file(
+    "@@ -1,3 +1,7 @@\n import os\n+import sys\n+import json\n+import time\n+import re\n \n \n"
+)
+# What the base branch changed in another file.
+BASE_CHANGES_ANOTHER_FILE = changed_file("@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n", "src/other.py")
 
 
-def routes(*extra, attested=BEFORE, at_attested=EDIT, at_head=EDIT_MOVED_DOWN):
-    """The answers for a push whose last review attestation names attested: the pull request, its reviews, and its
-    changes at attested and at the commit after the push."""
+def routes(
+    *extra,
+    attested=BEFORE,
+    at_attested=EDIT,
+    at_head=EDIT_MOVED_DOWN,
+    head_base=NEWER_BASE,
+    base_changes=(BASE_ADDS_FOUR_LINES_ABOVE,),
+):
+    """The answers for a push whose last review attestation names attested: the pull request, its reviews, its changes
+    at attested (from BASE) and at the commit after the push (from head_base), and what the base branch changed from
+    BASE to head_base. By default, a clean rebase onto a base branch that added 4 lines above the edit."""
     table = {
         PULL_PATH: pull_request(),
         REVIEWS_PATH: reviews(attestation(attested)),
         compare_path("main", attested): changes(changed_file(at_attested)),
-        compare_path("main", HEAD): changes(changed_file(at_head)),
+        compare_path("main", HEAD): changes(changed_file(at_head), merge_base=head_base),
     }
+    if head_base != BASE:
+        table[compare_path(BASE, head_base)] = changes(*base_changes)
     for path, answer in extra:
         table[path] = answer
     return table
@@ -347,11 +386,24 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
 
     def test_a_clean_merge_of_the_base_branch_is_skipped(self):
         # The base branch changed another file; the pull request's own changes are the same.
-        merged = routes(at_head=EDIT)
+        merged = routes(at_head=EDIT, base_changes=(BASE_CHANGES_ANOTHER_FILE,))
         self.assert_unchanged(self.settle(merged))
 
+    def test_a_base_branch_change_below_the_edit_leaves_it_where_it_was(self):
+        below = changed_file("@@ -40,3 +40,4 @@ def revoke():\n a\n+b\n c\n d\n")
+        self.assert_unchanged(self.settle(routes(at_head=EDIT, base_changes=(below,))))
+
+    def test_base_branch_changes_above_the_edit_move_it_by_their_net_lines(self):
+        # Two changes above the edit: 4 lines added, then 3 lines replaced by 2, so the edit moves down by 3.
+        above = changed_file(
+            "@@ -1,3 +1,7 @@\n import os\n+import sys\n+import json\n+import time\n+import re\n \n \n"
+            "@@ -4,6 +8,5 @@ def load():\n a\n b\n-c\n-d\n-e\n+f\n+g\n h\n"
+        )
+        table = routes(at_head=EDIT.replace("@@ -10,6 +10,7 @@", "@@ -13,6 +13,7 @@"), base_changes=(above,))
+        self.assert_unchanged(self.settle(table))
+
     def test_an_empty_commit_is_skipped(self):
-        self.assert_unchanged(self.settle(routes(at_head=EDIT)))
+        self.assert_unchanged(self.settle(routes(at_head=EDIT, head_base=BASE)))
 
     def test_a_push_matching_an_earlier_reviewed_commit_is_skipped(self):
         # The attestation names an ancestor of the commit before the push, and the pull request's changes are those
@@ -373,8 +425,18 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
         self.settle(routes())
         self.assertEqual(
             self.stub.paths(),
-            [PULL_PATH, REVIEWS_PATH, compare_path("main", BEFORE), compare_path("main", HEAD)],
+            [
+                PULL_PATH,
+                REVIEWS_PATH,
+                compare_path("main", BEFORE),
+                compare_path("main", HEAD),
+                compare_path(BASE, NEWER_BASE),
+            ],
         )
+
+    def test_what_the_base_branch_changed_is_not_read_when_the_merge_base_is_the_same(self):
+        self.settle(routes(at_head=EDIT, head_base=BASE))
+        self.assertNotIn(compare_path(BASE, NEWER_BASE), self.stub.paths())
 
 
 class GivenAPushThatChangesSomething(UnchangedPushTest):
@@ -386,6 +448,21 @@ class GivenAPushThatChangesSomething(UnchangedPushTest):
 
     def test_the_same_edit_moved_to_another_function_is_sent(self):
         self.assert_sent(self.settle(routes(at_head=EDIT_IN_ANOTHER_FUNCTION)))
+
+    def test_the_same_edit_moved_to_an_identical_block_is_sent(self):
+        # The same lines around it and the same function, but 20 lines further down, with the base branch the same.
+        self.assert_sent(self.settle(routes(at_head=EDIT_IN_AN_IDENTICAL_BLOCK, head_base=BASE)))
+
+    def test_the_same_edit_moved_further_than_the_base_branch_moved_it_is_sent(self):
+        # The base branch added 4 lines above the edit, but the edit moved down by 24: into an identical block.
+        moved = EDIT.replace("@@ -10,6 +10,7 @@", "@@ -34,6 +34,7 @@")
+        self.assert_sent(self.settle(routes(at_head=moved)))
+
+    def test_the_same_edit_moved_by_a_base_branch_change_in_another_file_is_sent(self):
+        self.assert_sent(self.settle(routes(base_changes=(BASE_CHANGES_ANOTHER_FILE,))))
+
+    def test_the_same_edit_not_moved_when_the_base_branch_added_lines_above_it_is_sent(self):
+        self.assert_sent(self.settle(routes(at_head=EDIT)))
 
     def test_a_new_file_is_sent(self):
         table = routes()
@@ -534,6 +611,46 @@ class GivenTheComparisonCannotBeMade(UnchangedPushTest):
                     table = routes()
                     table[path] = answer
                     self.assert_sent(self.settle(table), "comparison")
+
+    def test_what_the_base_branch_changed_cannot_be_read(self):
+        failures = (
+            (500, "{}"),
+            (404, "{}"),
+            (200, "not json"),
+            (200, json.dumps({"status": "ahead"})),
+            (200, json.dumps({"status": "ahead", "files": [7]})),
+            StubServer.DROP,
+        )
+        for answer in failures:
+            with self.subTest(answer=answer):
+                self.assert_sent(self.settle(routes((compare_path(BASE, NEWER_BASE), answer))), "comparison")
+
+    def test_a_base_branch_that_did_not_move_forward(self):
+        # The merge base after the push is not a descendant of the one before, as when the base branch was rewritten:
+        # what lies between them is not what moved the edit.
+        for status in ("behind", "diverged"):
+            with self.subTest(status=status):
+                answer = changes(BASE_ADDS_FOUR_LINES_ABOVE, status=status)
+                self.assert_sent(self.settle(routes((compare_path(BASE, NEWER_BASE), answer))), "base branch")
+
+    def test_a_base_branch_change_overlapping_the_edit(self):
+        # The base branch removed a line the edit's hunk spans, so where the edit went cannot be told.
+        overlapping = changed_file("@@ -9,4 +9,3 @@ def rotate():\n a\n-b\n c\n d\n")
+        table = routes(at_head=EDIT.replace("@@ -10,6 +10,7 @@", "@@ -9,6 +9,7 @@"), base_changes=(overlapping,))
+        self.assert_sent(self.settle(table), "base branch")
+
+    def test_a_base_branch_change_to_the_file_with_no_patch(self):
+        no_patch = {"filename": "src/keys.py", "status": "modified", "sha": "8" * 40, "changes": 900}
+        self.assert_sent(self.settle(routes(base_changes=(no_patch,))), "base branch")
+
+    def test_a_base_branch_change_that_lists_too_many_files(self):
+        many = [changed_file("@@ -1 +1 @@\n-a\n+b\n", f"src/file{number}.py") for number in range(300)]
+        self.assert_sent(self.settle(routes(base_changes=many)), "300")
+
+    def test_a_comparison_without_a_merge_base(self):
+        table = routes()
+        table[compare_path("main", HEAD)] = (200, json.dumps({"status": "ahead", "files": [changed_file(EDIT)]}))
+        self.assert_sent(self.settle(table), "merge base")
 
     def test_a_truncated_comparison(self):
         # GitHub lists at most 300 files in a comparison, so a list that long may be cut off.
