@@ -103,16 +103,70 @@ The caller needs these settings, which CipherStash sets once for the whole organ
 The membership GitHub App is installed on the organisation with only the "Members: read" permission.
 The workflow uses it to get a short-lived token and look up whether the requester (the pull request's author, the comment's author, or the person who requested the review agent as a reviewer) is in the team.
 
+### Adding it to a personal repository
+
+A repository owned by a user account, rather than an organisation, has no team to check.
+Its caller sets the `authorization` input to `owner`: only the repository's owner, the account named in the event's `repository.owner.login`, may then request a review.
+Owner authorization needs no membership GitHub App, so the caller passes neither `app-client-id` nor `CLAUDE_REVIEW_APP_PRIVATE_KEY`, and the workflow makes no membership lookup.
+The routine settings, `CLAUDE_ROUTINE_TRIGGER_ID` and `CLAUDE_ROUTINE_TOKEN`, are still needed, as repository settings.
+
+Every kind of review request works as for an organisation's repository, with the owner in place of a team member:
+
+- **Ready** reviews a pull request whose author is the owner. A pull request opened by the review agent is still reviewed, and drafts, bots' pull requests and forks are still skipped.
+- **Comment command**: the owner's comment whose first line starts with the default `@cipherstash-agent review`.
+- **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped.
+
+A request from anyone else, a contributor or a collaborator included, is skipped as `not-the-repository-owner`.
+
+This minimal caller goes in `.github/workflows/claude-review.yml`.
+Owner authorization is new since v1.0.0, so pin the first release that has it, by its full commit SHA, in place of `<commit>`; v1.0.0 does not accept the `authorization` input, and GitHub refuses to start a caller that passes an input the workflow does not have.
+
+```yaml
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, review_requested]
+  issue_comment: # zizmor: ignore[dangerous-triggers] only the owner's comment command is acted on
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    if: >-
+      (github.event_name != 'issue_comment' || (
+      github.event.issue.pull_request
+      && contains(github.event.comment.body, '@cipherstash-agent')
+      ))
+      && (github.event.action != 'review_requested' || github.event.requested_reviewer.login == 'cipherstash-agent')
+    permissions:
+      issues: write
+      pull-requests: write
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@<commit>
+    with:
+      routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      authorization: owner
+    secrets:
+      CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+```
+
+As for any caller, the comment command works only once this file is on the default branch, and the `if:` and permissions do what [Adding it to a repository](#adding-it-to-a-repository) describes.
+
 ### Inputs and secrets
 
 | Input | Required | Default | What it is |
 | --- | --- | --- | --- |
 | `routine-trigger-id` | yes | | The routine's trigger id (`trig_…`). |
-| `team` | no | `developers` | The slug of the team, in the calling repository's organisation, whose members may request a review. |
-| `app-client-id` | yes | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. |
+| `authorization` | no | `team` | Who may request a review. `team`: members of the `team` input's team, checked with the membership GitHub App. `owner`: only the repository's owner, for a repository owned by a user account, with no App and no lookup (see [Adding it to a personal repository](#adding-it-to-a-personal-repository)). Any other value, an empty string included, lets nobody request a review: every request that reaches the check is skipped as `unknown-authorization`. |
+| `team` | no | `developers` | The slug of the team, in the calling repository's organisation, whose members may request a review. Used only with `team` authorization. |
+| `app-client-id` | for `team` | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. Not used with `owner` authorization. |
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
 
-Both secrets, `CLAUDE_ROUTINE_TOKEN` and `CLAUDE_REVIEW_APP_PRIVATE_KEY`, are required and must be passed explicitly, as the example does.
+`CLAUDE_ROUTINE_TOKEN` is required.
+`CLAUDE_REVIEW_APP_PRIVATE_KEY` is needed for `team` authorization and not used with `owner` authorization.
+Pass each secret explicitly, as the example does.
+With `team` authorization, a missing client ID or private key cannot let anyone request a review: without a client ID no token is made, and a token that cannot be made fails the lookup, so every request that needs one is skipped as `membership-lookup-failed`.
 
 The workflow has two outputs, for a caller that checks what happened, such as this repository's [self-test](#self-test):
 
@@ -160,7 +214,8 @@ One JSON object:
 | `event_name` | The GitHub event name, such as `pull_request` or `issue_comment`. |
 | `event` | The event payload GitHub delivers. |
 | `review_agent` | The review agent's login. |
-| `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. |
+| `authorization` | Optional. `"team"` or `"owner"`, from the workflow's `authorization` input. Missing means `"team"`. |
+| `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. Not read with `"owner"` authorization. |
 | `run_url` | Optional. The link to the workflow run that sends the request, either a run's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890`, or a run attempt's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890/attempts/2`. The `decide` job sets the attempt's link from the runner's `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. |
 
 ### Output
@@ -168,7 +223,7 @@ One JSON object:
 Exactly one of:
 
 - `{"decision": "skip", "reason": "<reason>"}`: no review.
-- `{"decision": "lookup", "requester": "<login>"}`: look up whether the requester is a team member, then run the decision again with `membership` set. Only returned when `membership` is `null`.
+- `{"decision": "lookup", "requester": "<login>"}`: look up whether the requester is a team member, then run the decision again with `membership` set. Only returned with `team` authorization, when `membership` is `null`.
 - `{"decision": "fire", "kind": "<kind>", "requester": "<login>", "pull_request": {"number": <n>, "url": "<url>"}, "react": <true or false>, "text": "<request text>"}`: fire the routine trigger with `{"text": <text>}`, then add the 👀 reaction if `react` is `true`.
   `kind` is `ready`, `comment-command` or `requested-reviewer`.
   A comment command's decision also has `comment_id`, the comment to react to, and `instructions`, the comment's instructions or `null` if it has none. Only a comment command reacts.
@@ -197,6 +252,8 @@ Exactly one of:
 | `review-agent` | The requester is the review agent. No membership lookup is made. Ready does not skip this: it reviews the agent's own pull requests. |
 | `fork` | The pull request comes from a fork, or from a fork that was deleted. Comment commands are not skipped for this. |
 | `not-a-team-member` | The requester is not an active member of the team. |
+| `not-the-repository-owner` | With `owner` authorization: the requester is not the repository's owner, `repository.owner.login` in the event, matched ignoring case. No membership lookup is made. |
+| `unknown-authorization` | The `authorization` input is neither `team` nor `owner`. No membership lookup is made. |
 | `membership-lookup-failed` | Team membership could not be checked: GitHub could not be reached within 30 seconds, answered with an error status or a redirect (the lookup does not follow redirects), or gave an answer that is malformed or larger than 64 KiB. The run shows an error. |
 | `decision-failed` | The decision itself could not be checked out or run, or did not finish. The workflow adds this reason itself, not the `jq` program. The run shows an error. |
 
@@ -401,7 +458,7 @@ request-decision/test
 ### Adding a test case
 
 1. Make a new directory under `request-decision/cases/`, named for what it checks, such as `ready-draft-skips`.
-2. Add `input.json`: the decision's input, with `event_name`, `event` (the event payload, trimmed to the fields that matter), `review_agent` (usually `"cipherstash-agent"`) and `membership` (`null` to test the decision before a lookup).
+2. Add `input.json`: the decision's input, with `event_name`, `event` (the event payload, trimmed to the fields that matter), `review_agent` (usually `"cipherstash-agent"`), `membership` (`null` to test the decision before a lookup) and, for owner authorization, `authorization` (`"owner"`, with the owner in `event.repository.owner`).
 3. Add `expected.json`: the decision expected for that input, such as `{"decision": "skip", "reason": "draft"}`.
 4. Run `request-decision/test` and check the new case passes. A case that fails prints the difference between the expected and actual decision.
 
