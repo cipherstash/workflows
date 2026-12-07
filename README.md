@@ -70,10 +70,12 @@ A team member then comments:
 
 and one review request is sent with the instructions `Focus on retries`. The command alone, `@project-helper inspect`, also works, with no instructions.
 
-- The command is matched as literal text at the start of the comment's first line. Case is ignored only for the ASCII letters A to Z: `@Project-Helper` matches `@project-helper`, but `@Ärger` does not match `@ärger`. Punctuation and spaces in it are matched as they are, never as a pattern, so `/review?` matches only `/review?`.
+- The command is matched as literal text at the start of the comment's first line. Case is ignored only for the ASCII letters A to Z: `@Project-Helper` matches `@project-helper`, but `@Ärger` does not match `@ärger`. Punctuation in it is matched as it is, never as a pattern, so `/review?` matches only `/review?`.
+- Any run of spaces and tabs in the comment matches a space in the command, as with the default command: with `@project-helper inspect`, the comment `@project-helper  inspect` (two spaces) is a command.
 - The command must be followed by a space, a tab or the end of the line. With `@project-helper inspect`, the comments `@project-helper inspection` and `@project-helper inspect!` are not commands.
 - The other rules do not change: a quoted, indented or fenced command, or one after other text such as `Thanks! @project-helper inspect`, is not a command, and anything after the command is the instructions.
 - Leading and trailing whitespace in the input is ignored. Empty, the default, keeps `@<review-agent> review`.
+- The command must fit on one line. A command with a line break in it, for example from a multi-line YAML value, makes every pull request comment end as `comment-command-invalid`, and the run shows an error.
 - Once a command is set, `@<review-agent> review` is no longer a command in that repository.
 - It changes only the command's text. The review agent is still the `review-agent` input: its own comments, and comments by bots, still never request a review, and the commenter must still be a team member.
 
@@ -313,6 +315,7 @@ Exactly one of:
 | Reason | When |
 | --- | --- |
 | `not-a-review-request` | The event is not a review request, or has no author, comment author or sender to act as the requester (a payload whose `user` or `sender` is `null`). For example a pull request labelled or edited, a comment on an issue rather than a pull request, an edited or deleted comment, or a review requested from someone other than the review agent or from a team. |
+| `comment-command-invalid` | A new pull request comment, when the `comment-command` input has a line break in it, so no comment can match it. The run shows an error. |
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
 | `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
 | `draft` | The pull request is a draft. Only Ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |

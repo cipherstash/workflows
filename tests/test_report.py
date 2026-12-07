@@ -68,6 +68,16 @@ class GivenAFinishedDecision(ReportTest):
         self.assertEqual(result.errors(), ["Team membership could not be checked, so no review was requested"])
         self.assertEqual(result.summary, "Claude review: skipped (membership-lookup-failed)\n")
 
+    def test_an_invalid_comment_command_is_passed_on_with_an_error(self):
+        skip = {"decision": "skip", "reason": "comment-command-invalid"}
+        result = self.report(first=compact(skip))
+        self.assertEqual(self.decision(result), skip)
+        self.assertEqual(
+            result.errors(),
+            ["The comment-command input has a line break in it, so no comment can be a comment command"],
+        )
+        self.assertEqual(result.summary, "Claude review: skipped (comment-command-invalid)\n")
+
     def test_a_decision_written_over_several_lines_is_passed_on_whole(self):
         result = self.report(first=json.dumps(FIRE, indent=2))
         self.assertEqual(self.decision(result), FIRE)

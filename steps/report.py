@@ -38,6 +38,8 @@ try:
         value, decision = FAILED, json.loads(FAILED)
     if decision.get("reason") == "membership-lookup-failed":
         error("Team membership could not be checked, so no review was requested")
+    if decision.get("reason") == "comment-command-invalid":
+        error("The comment-command input has a line break in it, so no comment can be a comment command")
     # Passed on as the decision step wrote it.
     output("decision", value)
     # A Push request is not sent yet: the settle job waits for pushes to settle, then writes the final decision's line.
