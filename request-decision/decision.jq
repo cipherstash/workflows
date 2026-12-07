@@ -138,12 +138,12 @@ def configured_command:
   | if type == "string" then sub("^\\s+"; "") | sub("\\s+$"; "") else "" end
   | if . == "" then null else . end;
 
-# A comment command's first line, ignoring case, starts with the command, followed by whitespace or the end of the
-# line. A configured command is matched as literal text, punctuation and spaces included. Without one, the command
-# is "@<review agent>", whitespace, then "review". The line may not start with whitespace, so a command quoted
-# with ">", indented as code or inside a fenced code block (whose first line is the fence) does not count. Returns
-# the comment after the command (the rest of the first line and every later line, with Windows line endings made
-# plain), or null when the comment is not a command.
+# A comment command's first line, ignoring the case of ASCII letters only, starts with the command, followed by
+# whitespace or the end of the line. A configured command is matched as literal text, punctuation and spaces included.
+# Without one, the command is "@<review agent>", whitespace, then "review". The line may not start with whitespace, so a
+# command quoted with ">", indented as code or inside a fenced code block (whose first line is the fence) does not
+# count. Returns the comment after the command (the rest of the first line and every later line, with Windows line
+# endings made plain), or null when the comment is not a command.
 def command_rest:
   ((.event.comment.body // "") | gsub("\r\n"; "\n") | split("\n")) as $lines
   | ($lines[0] // "" | rtrimstr("\r")) as $line

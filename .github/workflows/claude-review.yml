@@ -55,7 +55,7 @@ on:
         type: number
         default: 5
       comment-command:
-        description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring case and followed by whitespace or the end of the line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
+        description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring the case of ASCII letters only, and followed by whitespace or the end of the line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
         type: string
         default: ""
     secrets:

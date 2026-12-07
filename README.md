@@ -70,7 +70,7 @@ A team member then comments:
 
 and one review request is sent with the instructions `Focus on retries`. The command alone, `@project-helper inspect`, also works, with no instructions.
 
-- The command is matched as literal text, ignoring case, at the start of the comment's first line. Punctuation and spaces in it are matched as they are, never as a pattern, so `/review?` matches only `/review?`.
+- The command is matched as literal text at the start of the comment's first line. Case is ignored only for the ASCII letters A to Z: `@Project-Helper` matches `@project-helper`, but `@Ärger` does not match `@ärger`. Punctuation and spaces in it are matched as they are, never as a pattern, so `/review?` matches only `/review?`.
 - The command must be followed by a space, a tab or the end of the line. With `@project-helper inspect`, the comments `@project-helper inspection` and `@project-helper inspect!` are not commands.
 - The other rules do not change: a quoted, indented or fenced command, or one after other text such as `Thanks! @project-helper inspect`, is not a command, and anything after the command is the instructions.
 - Leading and trailing whitespace in the input is ignored. Empty, the default, keeps `@<review-agent> review`.
