@@ -1,5 +1,10 @@
 # Asks Claude for a code review of a pull request: decides whether the calling event is a review request from a team
-# member and, if it is, fires the Claude code-review routine trigger for that pull request.
+# member (or, with owner authorization, the repository's owner) and, if it is, fires the Claude code-review routine
+# trigger for that pull request.
+#
+# Authorization: with `authorization: team`, the default, a requester must be a member of the `team` input's team,
+# looked up with the membership GitHub App. With `authorization: owner`, for a repository owned by a user account, a
+# requester must be the repository's owner, as the event names it: no App is needed and no lookup is made.
 #
 # Called from a short caller workflow in each repository (see examples/claude-review.yml). A reusable workflow runs in
 # the calling repository, so the decide job checks out the request decision, request-decision/decision.jq, and the
@@ -8,7 +13,8 @@
 # files the same way and runs the routine call from steps/fire.py, and the react job checks them out too and runs the
 # 👀 reaction from steps/react.py.
 #
-# Kinds of review request:
+# Kinds of review request, as with team authorization; with owner authorization, the repository's owner takes the
+# place of a team member, and no membership lookup is made:
 #   Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. Drafts, bots' pull requests,
 #     forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request
 #     opened by the review agent is reviewed without a membership lookup.
@@ -38,14 +44,20 @@ on:
         description: The Claude code-review routine's trigger id (`trig_…`), usually `vars.CLAUDE_ROUTINE_TRIGGER_ID`.
         type: string
         required: true
+      authorization:
+        description: Who may request a review. `team` (the default) allows members of the `team` input's team, looked up with the membership GitHub App. `owner`, for a repository owned by a user account, allows only the repository's owner, as the event names it, and needs no membership App and makes no lookup. Any other value allows nobody.
+        type: string
+        required: false
+        default: team
       team:
-        description: The slug of the team, in the calling repository's owner organisation, whose members may request a review.
+        description: The slug of the team, in the calling repository's owner organisation, whose members may request a review. Used only with team authorization.
         type: string
         default: developers
       app-client-id:
-        description: The client ID of the GitHub App, installed on the organisation with only "Members, read", that looks up team membership, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`.
+        description: The client ID of the GitHub App, installed on the organisation with only "Members, read", that looks up team membership, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. Needed for team authorization, where without it nobody may request a review; not used with owner authorization.
         type: string
-        required: true
+        required: false
+        default: ''
       review-agent:
         description: The login of the review agent, the account mentioned in a comment command or requested as a reviewer, whose pull requests are reviewed without a membership lookup and whose comments and reviewer requests never request a review.
         type: string
@@ -63,8 +75,8 @@ on:
         description: The code-review routine's bearer token.
         required: true
       CLAUDE_REVIEW_APP_PRIVATE_KEY:
-        description: The private key of the GitHub App named by `app-client-id`.
-        required: true
+        description: The private key of the GitHub App named by `app-client-id`. Needed for team authorization; not used with owner authorization.
+        required: false
     outputs:
       # For a caller that checks what happened, such as this repository's self-test (.github/workflows/self-test.yml).
       # The final decision: for a Push request, the settle job's, and for every other kind, the decide job's. A
@@ -126,6 +138,7 @@ jobs:
         env:
           REVIEW_AGENT: ${{ inputs.review-agent }}
           COMMENT_COMMAND: ${{ inputs.comment-command }}
+          AUTHORIZATION: ${{ inputs.authorization }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The request decision's jq program, from this repository's checkout.
           REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
@@ -145,9 +158,10 @@ jobs:
             --arg event_name "$GITHUB_EVENT_NAME" \
             --arg review_agent "$REVIEW_AGENT" \
             --arg comment_command "${COMMENT_COMMAND:-}" \
+            --arg authorization "$AUTHORIZATION" \
             --arg run_url "$run_url" \
             --slurpfile event "$GITHUB_EVENT_PATH" \
-            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, membership: null, run_url: $run_url}' >"$request"
+            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, authorization: $authorization, membership: null, run_url: $run_url}' >"$request"
           # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
           output() {
             local delimiter
@@ -165,7 +179,10 @@ jobs:
 
       - name: Create the membership App's token
         id: app-token
-        if: steps.first.outputs.needs-lookup == 'true'
+        # Without a client ID there is no App to ask: the step is skipped, and the next step reports the skipped token
+        # as a failed lookup, so missing credentials never authorize a request. Owner authorization never asks for a
+        # lookup, so it never gets here.
+        if: steps.first.outputs.needs-lookup == 'true' && inputs.app-client-id != ''
         # A failed token is reported by the next step and skips the request.
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0

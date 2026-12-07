@@ -37,8 +37,16 @@ A push that leaves the pull request adding and removing the same lines, at the s
 _Avoid_: no-op push, trivial rebase
 
 **Team member**:
-A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); nobody else can cause a review.
+A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); with team authorization, the default, nobody else can cause a review.
 _Avoid_: member, collaborator, maintainer
+
+**Repository owner**:
+The user account that owns a personal repository, as the event's `repository.owner.login` names it; with owner authorization, the only person who can cause a review there, and no team is checked.
+_Avoid_: admin, maintainer
+
+**Authorization**:
+Who may make review requests for a repository: team authorization (team members, checked with the membership GitHub App) or owner authorization (the repository owner, with no App and no lookup).
+_Avoid_: permission, access mode
 
 **Review agent**:
 The `cipherstash-agent` GitHub account that people mention or request to ask for a review, and under which the review is posted.
