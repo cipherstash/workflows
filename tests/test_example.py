@@ -28,9 +28,19 @@ class ExampleCallerTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(runs(comment_event(body)))
 
+    def test_a_comment_by_a_bot_starts_no_job(self):
+        # The shared workflow skips every bot comment, a command as `bot`, so starting a run for one gains nothing.
+        for body in ("@cipherstash-agent review", "Coverage report"):
+            with self.subTest(body=body):
+                self.assertEqual(decision_for(comment_event(body, author_type="Bot"))["decision"], "skip")
+                self.assertFalse(runs(comment_event(body, author_type="Bot")))
+
     def test_the_comment_filter_names_no_command_or_account(self):
         condition = _yq(".jobs.review.if", EXAMPLE)
-        comment_filter = condition.split("&& (github.event.action != 'review_requested'")[0]
+        separator = "&& (github.event.action != 'review_requested'"
+        # Without the separator, the split would check the whole condition and miss a filter added after it.
+        self.assertIn(separator, condition)
+        comment_filter = condition.split(separator)[0]
         self.assertIn("github.event.issue.pull_request", comment_filter)
         self.assertNotIn("@", comment_filter)
         self.assertNotIn("comment.body", comment_filter)

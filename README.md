@@ -156,10 +156,10 @@ The example listens to `pull_request` (opened, reopened, ready for review and re
 A caller copied before the requested reviewer kind existed needs `review_requested` added to its `pull_request` types.
 Its workflow-level permissions are empty, and its calling job grants only `issues: write` and `pull-requests: write`, which the reaction needs, and `contents: read`, which the `settle` job needs to compare commits: a reusable workflow's jobs can never hold more permissions than the job that calls them.
 Only the reusable workflow's `react` and `settle` jobs use these permissions; its other jobs hold none.
-The calling job also has an `if:` that starts the reusable workflow only for comments on pull requests, not plain issues, and for review requests for `cipherstash-agent`.
+The calling job also has an `if:` that starts the reusable workflow only for comments by people on pull requests, not on plain issues and not by bots, and for review requests for `cipherstash-agent`.
 The reusable workflow still checks every rule itself.
 
-For comments, the `if:` names no command and no account: every new pull request comment starts a run, and the reusable workflow decides whether it is a comment command, from its `comment-command` and `review-agent` inputs.
+For comments, the `if:` names no command and no account: every new pull request comment by a person starts a run, and the reusable workflow decides whether it is a comment command, from its `comment-command` and `review-agent` inputs.
 So changing either input needs no change to the `if:`.
 Most of these runs end quickly as `not-a-command`, with no membership check.
 The `if:` does not look at the commenter's `author_association` either.
