@@ -59,7 +59,7 @@ class SettleJobTest(unittest.TestCase):
 
     def test_it_holds_only_read_permissions(self):
         entries = _yq('.jobs.settle.permissions | to_entries | map(.key + "=" + .value) | .[]').split()
-        self.assertEqual(sorted(entries), ["contents=read", "pull-requests=read"])
+        self.assertEqual(sorted(entries), ["contents=read", "issues=read", "pull-requests=read"])
 
     def test_it_holds_no_secrets(self):
         job = _yq(".jobs.settle | tojson")
@@ -89,11 +89,13 @@ class SettleJobTest(unittest.TestCase):
         source = (STEPS_DIR / "settle.py").read_text(encoding="utf-8")
         minutes = re.search(r"^MAX_MINUTES = ([0-9]+)$", source, re.M)
         pages = re.search(r"^MAX_REVIEW_PAGES = ([0-9]+)$", source, re.M)
-        if minutes is None or pages is None:
-            self.fail("steps/settle.py has no MAX_MINUTES or MAX_REVIEW_PAGES line")
+        event_pages = re.search(r"^MAX_EVENT_PAGES = ([0-9]+)$", source, re.M)
+        if minutes is None or pages is None or event_pages is None:
+            self.fail("steps/settle.py has no MAX_MINUTES, MAX_REVIEW_PAGES or MAX_EVENT_PAGES line")
         # The wait, then the shared helper's 30-second limit for each request: the pull request, each page of its
-        # reviews, the ancestry comparison and the two comparisons with the base branch. Two minutes for the checkout.
-        requests = 1 + int(pages.group(1)) + 1 + 2
+        # reviews, each page of its events, the ancestry comparison, the two comparisons with the base branch, and the
+        # comparison of their two merge bases when they differ. Two minutes for the checkout.
+        requests = 1 + int(pages.group(1)) + int(event_pages.group(1)) + 1 + 3
         needed = int(minutes.group(1)) + -(-requests * 30 // 60) + 2
         self.assertGreaterEqual(int(_yq('.jobs.settle."timeout-minutes"').strip()), needed)
 

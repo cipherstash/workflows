@@ -65,8 +65,9 @@ jobs:
       && contains(github.event.pull_request.requested_reviewers.*.login, 'cipherstash-agent'))
     # The shared workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more.
     # Its reaction job uses issues: write and pull-requests: write, to add 👀 to a comment command. Its settle job, which
-    # runs only for Push reviews, reads the pull request and its reviews, and uses contents: read to compare commits,
-    # so that a push that changes nothing, such as a clean rebase, is not reviewed. Its other jobs hold no permissions.
+    # runs only for Push reviews, reads the pull request, its reviews and its events, and uses contents: read to compare
+    # commits, so that a push that changes nothing, such as a clean rebase, is not reviewed. Its other jobs hold no
+    # permissions.
     permissions:
       contents: read
       issues: write

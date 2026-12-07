@@ -261,28 +261,65 @@ def compare_path(base, head):
     return f"/repos/cipherstash/example/compare/{base}...{head}"
 
 
-def review(commit, body, login="cipherstash-agent"):
-    return {"user": {"login": login}, "commit_id": commit, "body": body, "state": "COMMENTED"}
+# When the review agent posted its review attestation.
+REVIEWED_AT = "2026-03-02T10:00:00Z"
 
 
-def attestation(commit, login="cipherstash-agent", named=None):
+def review(commit, body, login="cipherstash-agent", submitted_at=REVIEWED_AT):
+    return {
+        "user": {"login": login},
+        "commit_id": commit,
+        "body": body,
+        "state": "COMMENTED",
+        "submitted_at": submitted_at,
+    }
+
+
+def attestation(commit, login="cipherstash-agent", named=None, submitted_at=REVIEWED_AT):
     """A review attestation, as the review agent posts one: it names the reviewed commit by its short id."""
     short = (named or commit)[:7]
     body = (
         f"## Review attestation\n\nReviewed `{short}` · posted from Claude Code · `claude-opus-5` · effort medium\n\n"
         "**Findings (0):** none."
     )
-    return review(commit, body, login)
+    return review(commit, body, login, submitted_at)
 
 
 def reviews(*items):
     return (200, json.dumps(list(items)))
 
 
-def ancestry(status, behind_by=0):
-    """GitHub's comparison of the attested commit with the commit before the push: "ahead" means the attested commit
+def events_path(page):
+    """A page of the pull request's events, which say when its base branch was changed."""
+    return f"/repos/cipherstash/example/issues/42/events?per_page=100&page={page}"
+
+
+EVENTS_PATH = events_path(1)
+
+
+def event(kind, created_at):
+    return {"event": kind, "created_at": created_at, "actor": {"login": "octocat"}, "commit_id": None}
+
+
+def events(*items):
+    return (200, json.dumps(list(items)))
+
+
+# The pull request's base branch changed (it was retargeted, with GitHub's Edit button) before and after the review.
+RETARGETED_BEFORE = event("base_ref_changed", "2026-03-01T09:00:00Z")
+RETARGETED_AFTER = event("base_ref_changed", "2026-03-02T11:00:00Z")
+
+
+def ancestry_path(attested):
+    """GitHub's comparison of the commit before the push with the attested commit. Asked this way round, an ancestor
+    gives "behind" and a comparison that lists no files."""
+    return compare_path(BEFORE, attested)
+
+
+def ancestry(status, ahead_by=0):
+    """GitHub's comparison of the commit before the push with the attested commit: "behind" means the attested commit
     is an ancestor of the commit before the push."""
-    return (200, json.dumps({"status": status, "ahead_by": 1, "behind_by": behind_by, "files": []}))
+    return (200, json.dumps({"status": status, "ahead_by": ahead_by, "behind_by": 1, "files": []}))
 
 
 def changed_file(patch, filename="src/keys.py", status="modified", sha="5" * 40):
@@ -349,6 +386,7 @@ def routes(
     table = {
         PULL_PATH: pull_request(),
         REVIEWS_PATH: reviews(attestation(attested)),
+        EVENTS_PATH: events(event("labeled", "2026-03-02T11:00:00Z")),
         compare_path("main", attested): changes(changed_file(at_attested)),
         compare_path("main", HEAD): changes(changed_file(at_head), merge_base=head_base),
     }
@@ -408,8 +446,11 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
     def test_a_push_matching_an_earlier_reviewed_commit_is_skipped(self):
         # The attestation names an ancestor of the commit before the push, and the pull request's changes are those
         # it reviewed: say a push that changed a line and the push that changed it back.
-        table = routes((compare_path(REVIEWED, BEFORE), ancestry("ahead")), attested=REVIEWED)
+        table = routes((ancestry_path(REVIEWED), ancestry("behind")), attested=REVIEWED)
         self.assert_unchanged(self.settle(table))
+        # Asked with the commit before the push first, so the answer lists no files however far apart they are.
+        self.assertIn(ancestry_path(REVIEWED), self.stub.paths())
+        self.assertNotIn(compare_path(REVIEWED, BEFORE), self.stub.paths())
 
     def test_the_last_attestation_counts_even_after_later_reviews_without_one(self):
         table = routes()
@@ -428,11 +469,18 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
             [
                 PULL_PATH,
                 REVIEWS_PATH,
+                EVENTS_PATH,
                 compare_path("main", BEFORE),
                 compare_path("main", HEAD),
                 compare_path(BASE, NEWER_BASE),
             ],
         )
+
+    def test_a_base_branch_changed_before_the_review_is_skipped(self):
+        # The review saw the pull request's changes against the base branch it has now.
+        table = routes()
+        table[EVENTS_PATH] = events(RETARGETED_BEFORE, event("labeled", "2026-03-02T11:00:00Z"))
+        self.assert_unchanged(self.settle(table))
 
     def test_what_the_base_branch_changed_is_not_read_when_the_merge_base_is_the_same(self):
         self.settle(routes(at_head=EDIT, head_base=BASE))
@@ -463,6 +511,22 @@ class GivenAPushThatChangesSomething(UnchangedPushTest):
 
     def test_the_same_edit_not_moved_when_the_base_branch_added_lines_above_it_is_sent(self):
         self.assert_sent(self.settle(routes(at_head=EDIT)))
+
+    def test_a_base_branch_changed_after_the_review_is_sent(self):
+        # Retargeting the pull request requests no review, so the changes against the new base branch were never
+        # reviewed, even when the push after it, here an empty commit, changes nothing against that branch.
+        for when in (RETARGETED_AFTER["created_at"], REVIEWED_AT):
+            with self.subTest(changed_at=when):
+                table = routes(at_head=EDIT, head_base=BASE)
+                table[EVENTS_PATH] = events(RETARGETED_BEFORE, event("base_ref_changed", when))
+                self.assert_sent(self.settle(table))
+                self.assertNotIn(compare_path("main", HEAD), self.stub.paths())
+
+    def test_a_base_branch_changed_after_the_review_on_a_later_page_of_events_is_sent(self):
+        table = routes(at_head=EDIT, head_base=BASE)
+        table[EVENTS_PATH] = events(*[event("labeled", "2026-03-01T09:00:00Z") for _ in range(100)])
+        table[events_path(2)] = events(RETARGETED_AFTER)
+        self.assert_sent(self.settle(table))
 
     def test_a_new_file_is_sent(self):
         table = routes()
@@ -496,7 +560,7 @@ class GivenAPushThatChangesSomething(UnchangedPushTest):
         # The review covered REVIEWED. A code push from REVIEWED to BEFORE was superseded during its settle wait, and
         # this push rebased BEFORE cleanly. Against BEFORE nothing changed; against the reviewed commit the code did.
         table = routes(
-            (compare_path(REVIEWED, BEFORE), ancestry("ahead")),
+            (ancestry_path(REVIEWED), ancestry("behind")),
             (compare_path("main", BEFORE), changes(changed_file(EDIT_CHANGED))),
             attested=REVIEWED,
             at_head=EDIT_CHANGED.replace("-10,6 +10,7", "-14,6 +14,7"),
@@ -530,13 +594,13 @@ class GivenNoVerifiedReviewBaseline(UnchangedPushTest):
         self.assert_sent_without_comparing(self.settle(table))
 
     def test_an_attestation_naming_a_commit_that_is_not_an_ancestor_is_sent(self):
-        for status in ("behind", "diverged"):
+        for status in ("ahead", "diverged"):
             with self.subTest(status=status):
-                table = routes((compare_path(REVIEWED, BEFORE), ancestry(status, behind_by=2)), attested=REVIEWED)
+                table = routes((ancestry_path(REVIEWED), ancestry(status, ahead_by=2)), attested=REVIEWED)
                 self.assert_sent_without_comparing(self.settle(table))
 
     def test_an_attestation_naming_the_commit_after_the_push_is_sent(self):
-        table = routes((compare_path(HEAD, BEFORE), ancestry("behind", behind_by=1)), attested=HEAD)
+        table = routes((ancestry_path(HEAD), ancestry("ahead", ahead_by=1)), attested=HEAD)
         self.assert_sent_without_comparing(self.settle(table))
 
     def test_an_attestation_whose_review_is_on_another_commit_is_sent(self):
@@ -587,10 +651,42 @@ class GivenTheComparisonCannotBeMade(UnchangedPushTest):
         table[reviews_path(2)] = reviews(attestation(BEFORE))
         self.assert_unchanged(self.settle(table))
 
+    def test_the_events_cannot_be_read(self):
+        bad = (
+            (500, "{}"),
+            (403, "{}"),
+            (200, "not json"),
+            (200, "{}"),
+            (200, "[7]"),
+            events({"event": "base_ref_changed"}),
+            events(event("base_ref_changed", "yesterday")),
+            StubServer.DROP,
+        )
+        for answer in bad:
+            with self.subTest(answer=answer):
+                table = routes()
+                table[EVENTS_PATH] = answer
+                self.assert_sent(self.settle(table), "the pull request's events")
+
+    def test_more_events_than_the_check_reads(self):
+        table = routes()
+        page = [event("labeled", "2026-03-01T09:00:00Z") for _ in range(100)]
+        for number in range(1, 6):
+            table[events_path(number)] = events(*page)
+        self.assert_sent(self.settle(table), "more events than the 500")
+        self.assertNotIn(events_path(6), self.stub.paths())
+
+    def test_an_attestation_without_a_time(self):
+        for submitted_at in (None, "", "soon"):
+            with self.subTest(submitted_at=submitted_at):
+                table = routes()
+                table[REVIEWS_PATH] = reviews(attestation(BEFORE, submitted_at=submitted_at))
+                self.assert_sent(self.settle(table), "when the review agent posted")
+
     def test_the_ancestry_cannot_be_read(self):
         for answer in ((404, "{}"), (500, "{}"), (200, "not json"), (200, "{}"), StubServer.DROP):
             with self.subTest(answer=answer):
-                table = routes((compare_path(REVIEWED, BEFORE), answer), attested=REVIEWED)
+                table = routes((ancestry_path(REVIEWED), answer), attested=REVIEWED)
                 self.assert_sent(self.settle(table), "comparison")
 
     def test_the_pull_requests_changes_cannot_be_read(self):

@@ -13,11 +13,11 @@ from harness import EXAMPLE, OWN_CALLER, SELF_TEST, WORKFLOW, _yq
 # Adding a reaction to a pull request's conversation comment needs pull-requests: write. With issues: write alone,
 # GitHub answered HTTP 403 on the first live comment command (run 44665882864).
 REACT_PERMISSIONS = ["issues=write", "pull-requests=write"]
-# The settle job reads the pull request and its reviews after the settle wait, and compares commits, for the
+# The settle job reads the pull request, its reviews and its events after the settle wait, and compares commits, for the
 # unchanged-push check: GitHub's compare endpoint needs contents: read.
-SETTLE_PERMISSIONS = ["contents=read", "pull-requests=read"]
-# What a caller grants: the react job's, and the settle job's contents: read (its pull-requests: read is covered by
-# the react job's pull-requests: write).
+SETTLE_PERMISSIONS = ["contents=read", "issues=read", "pull-requests=read"]
+# What a caller grants: the react job's, and the settle job's contents: read (its issues: read and pull-requests: read
+# are covered by the react job's issues: write and pull-requests: write).
 CALLER_PERMISSIONS = ["contents=read", "issues=write", "pull-requests=write"]
 
 

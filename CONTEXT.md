@@ -25,7 +25,7 @@ The review request made when commits are pushed to a pull request that is ready 
 _Avoid_: sync, update, review on push
 
 **Settle wait**:
-The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed. The one review covers the earlier pushes' commits too, because a Push request asks for every change not yet reviewed. A newer push supersedes even when its own request is skipped, such as a bot's push; then no review is sent, and the commits are reviewed with the next push that is.
+The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed. A push that changes nothing a reviewer needs to see is also skipped, as `diff-unchanged`: see **Unchanged push**. The one review covers the earlier pushes' commits too, because a Push request asks for every change not yet reviewed. A newer push supersedes even when its own request is skipped, such as a bot's push; then no review is sent, and the commits are reviewed with the next push that is.
 _Avoid_: debounce, delay, cooldown
 
 **Superseded push**:
@@ -33,7 +33,7 @@ A push whose Push request is not sent because a newer push came during the settl
 _Avoid_: skipped push, look-back
 
 **Unchanged push**:
-A push that leaves the pull request adding and removing the same lines, at the same places, as at the commit named by the review agent's last review attestation, when that commit is the commit before the push or an ancestor of it. Examples are a clean rebase, a clean merge of the base branch and an empty commit. After the settle wait it is skipped as `diff-unchanged`. With no such attestation, a push is never unchanged, and anything but a clear and complete answer from GitHub sends the review.
+A push that leaves the pull request adding and removing the same lines, at the same places, as at the commit named by the review agent's last review attestation, when that commit is the commit before the push or an ancestor of it, and the pull request's base branch has not changed since that review. Examples are a clean rebase, a clean merge of the base branch and an empty commit. After the settle wait it is skipped as `diff-unchanged`. With no such attestation, a push is never unchanged, and anything but a clear and complete answer from GitHub sends the review.
 _Avoid_: no-op push, trivial rebase
 
 **Team member**:

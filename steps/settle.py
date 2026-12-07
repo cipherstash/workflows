@@ -9,14 +9,16 @@ but a clear answer is the settle-check-failed skip, with an error annotation say
 Then the unchanged-push check: a push that leaves the pull request adding and removing the same lines, at the same
 places, as at the reviewed commit is the diff-unchanged skip. The reviewed commit is the one the review agent's last
 review attestation on the pull request names, when it is the commit before the push or an ancestor of it. With no such
-commit (no attestation, one by another account, or one whose commit is not on that history) the request is passed on.
+commit (no attestation, one by another account, or one whose commit is not on that history), or if the pull request's
+base branch was changed after that review, the request is passed on. A change to a file's mode alone does not show in
+GitHub's comparison, so it is not seen in a file the pull request already changes.
 Anything but a clear and complete answer from GitHub, such as a failed or truncated comparison, passes the request on
 too, with a warning annotation saying why: an extra review costs less than a missed one.
 
 Writes the run summary's line for the final decision. The step never fails: it writes the settle-check-failed skip
 first, so that if anything below breaks, that skip is what the fire job sees.
 
-Inputs, all environment variables: GITHUB_TOKEN (the job's token, which can only read pull requests and the
+Inputs, all environment variables: GITHUB_TOKEN (the job's token, which can only read pull requests, issues and the
 repository's contents), DECISION (the decide job's decision), SETTLE_MINUTES (the settle wait), REVIEW_AGENT (the
 review agent's login) and the runner's GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
 Python's standard library only (3.10 features); tests/test_settle.py runs this file.
@@ -28,6 +30,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from helpers import Unreachable, error, github_headers, output, report_summary, send, summary, warning
@@ -41,9 +44,11 @@ MAX_MINUTES = 30
 MAX_BODY_BYTES = 1024 * 1024
 # The most of a comparison's body that is read. A larger answer is not a complete one.
 MAX_COMPARISON_BYTES = 32 * 1024 * 1024
-# Reviews are read 100 to a page; this many pages is the most read. A pull request with more is not checked.
+# Reviews and events are read 100 to a page; this many pages of each is the most read. A pull request with more is not
+# checked.
 PAGE_SIZE = 100
 MAX_REVIEW_PAGES = 5
+MAX_EVENT_PAGES = 5
 # GitHub lists at most this many files in a comparison, so a list this long may have been cut off.
 MAX_FILES = 300
 
@@ -63,6 +68,8 @@ REVIEWED = re.compile(r"^Reviewed `([0-9a-f]{7,40})`", re.M)
 # A hunk header of a unified diff: the hunk's first line and number of lines before the change, then after it, then
 # the section heading (the function or block the hunk is in, as git finds it).
 HUNK = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,[0-9]+)? @@(.*)")
+# A time as GitHub's REST API gives one, in UTC.
+TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class CheckFailed(Exception):
@@ -155,48 +162,93 @@ def read(token: str, path: str, what: str, limit: int) -> Any:
         raise Unclear(f"GitHub's answer for {what} was not JSON") from None
 
 
-def attested_commit(token: str, number: int, agent: str) -> str | None:
-    """The commit the review agent's last review attestation on the pull request names, or None if it posted none, or
-    its last one does not name the commit its review was posted on, so which commit it covered is not clear."""
-    what = "the pull request's reviews"
-    last = None
-    for page in range(1, MAX_REVIEW_PAGES + 1):
-        items = read(token, f"pulls/{number}/reviews?per_page={PAGE_SIZE}&page={page}", what, MAX_BODY_BYTES)
+class Attested(NamedTuple):
+    """The commit the review agent's last review attestation names, and when the review agent posted it."""
+
+    commit: str
+    posted: datetime
+
+
+def time_of(value: Any) -> datetime | None:
+    """A time as GitHub's REST API gives one, or None if value is not one."""
+    try:
+        return datetime.strptime(value, TIME) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def pages(token: str, path: str, items_of: str, max_pages: int) -> list[dict[str, Any]]:
+    """Every one of the pull request's items_of (such as "reviews") at path, read PAGE_SIZE to a page, or Unclear if
+    there are more than max_pages pages or a page is not a list of objects."""
+    what = f"the pull request's {items_of}"
+    found: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        items = read(token, f"{path}?per_page={PAGE_SIZE}&page={page}", what, MAX_BODY_BYTES)
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise Unclear(f"GitHub's answer was not a page of {what}")
-        for item in items:
-            user = item.get("user")
-            login = user.get("login") if isinstance(user, dict) else None
-            body = item.get("body")
-            # GitHub logins are not case-sensitive. Only the review agent's attestations count, so another account
-            # cannot move the reviewed commit.
-            by_agent = isinstance(login, str) and login.lower() == agent.lower()
-            if by_agent and isinstance(body, str) and ATTESTATION.match(body):
-                last = item
+        found.extend(items)
         if len(items) < PAGE_SIZE:
-            break
-    else:
-        raise Unclear(f"the pull request has more reviews than the {MAX_REVIEW_PAGES * PAGE_SIZE} this check reads")
+            return found
+    raise Unclear(f"the pull request has more {items_of} than the {max_pages * PAGE_SIZE} this check reads")
+
+
+def attested_commit(token: str, number: int, agent: str) -> Attested | None:
+    """The commit the review agent's last review attestation on the pull request names, and when it was posted, or None
+    if it posted none, or its last one does not name the commit its review was posted on, so which commit it covered is
+    not clear."""
+    last = None
+    for item in pages(token, f"pulls/{number}/reviews", "reviews", MAX_REVIEW_PAGES):
+        user = item.get("user")
+        login = user.get("login") if isinstance(user, dict) else None
+        body = item.get("body")
+        # GitHub logins are not case-sensitive. Only the review agent's attestations count, so another account cannot
+        # move the reviewed commit.
+        by_agent = isinstance(login, str) and login.lower() == agent.lower()
+        if by_agent and isinstance(body, str) and ATTESTATION.match(body):
+            last = item
     if last is None:
         return None
     named = REVIEWED.search(last["body"])
     commit = last.get("commit_id")
     if named is None or not isinstance(commit, str) or not COMMIT.fullmatch(commit):
         return None
-    return commit if commit.startswith(named.group(1)) else None
+    if not commit.startswith(named.group(1)):
+        return None
+    posted = time_of(last.get("submitted_at"))
+    if posted is None:
+        raise Unclear("GitHub's answer does not say when the review agent posted its last review attestation")
+    return Attested(commit, posted)
+
+
+def base_changed_since(token: str, number: int, posted: datetime) -> bool:
+    """Whether the pull request's base branch was changed (it was retargeted) at or after posted, from its events, or
+    Unclear. Retargeting requests no review, so the pull request's changes against its new base branch were not
+    reviewed."""
+    for item in pages(token, f"issues/{number}/events", "events", MAX_EVENT_PAGES):
+        if item.get("event") != "base_ref_changed":
+            continue
+        changed = time_of(item.get("created_at"))
+        if changed is None:
+            raise Unclear("GitHub's answer for the pull request's events does not say when the base branch was changed")
+        # GitHub's times are to the second, so a change in the same second as the review may have come after it.
+        if changed >= posted:
+            return True
+    return False
 
 
 def is_ancestor(token: str, commit: str, descendant: str) -> bool:
     """Whether commit is descendant or one of its ancestors, from GitHub's comparison of the two, or Unclear."""
     if commit == descendant:
         return True
-    what = f"the comparison of commit {commit} with commit {descendant}"
-    comparison = read(token, f"compare/{commit}...{descendant}", what, MAX_COMPARISON_BYTES)
+    # Asked this way round, an ancestor gives "behind" and a comparison that lists no files, so the answer stays small
+    # however far apart the two commits are.
+    what = f"the comparison of commit {descendant} with commit {commit}"
+    comparison = read(token, f"compare/{descendant}...{commit}", what, MAX_COMPARISON_BYTES)
     status = comparison.get("status") if isinstance(comparison, dict) else None
     if status not in ("ahead", "behind", "diverged", "identical"):
         raise Unclear(f"GitHub's answer for {what} was not a comparison")
-    # "ahead": descendant has commits that commit has not, and none the other way.
-    return status in ("ahead", "identical")
+    # "behind": descendant has commits that commit has not, and none the other way.
+    return status in ("behind", "identical")
 
 
 class Hunk(NamedTuple):
@@ -249,8 +301,7 @@ def edits(found: tuple[Hunk, ...]) -> list[Edit]:
     """The runs of removed and added lines in a file's hunks, with where each is in the file before the change."""
     runs: list[Edit] = []
     for hunk in found:
-        # A hunk that spans no line of the file before the change comes after its start line, not at it.
-        line = hunk.start if hunk.length else hunk.start + 1
+        line, _ = lines_of(hunk)
         run: Edit | None = None
         for text in hunk.text[1:]:
             kind = text[:1]
@@ -294,13 +345,23 @@ def moved_by(base_edits: list[Edit], hunk: Hunk) -> int:
     return shift
 
 
+class FileChange(NamedTuple):
+    """One file of the pull request's changes: its status, the name it had before a rename (None if it was not
+    renamed), and either its patch's hunks or, when GitHub gives no patch, its contents' id. Exactly one of patch and
+    contents is set."""
+
+    status: str
+    previous: str | None
+    patch: tuple[Hunk, ...] | None
+    contents: str | None
+
+
 class Changes(NamedTuple):
     """What the pull request adds and removes at a commit, from GitHub's comparison of the base branch with it: the
-    base branch commit the comparison starts from (the merge base), and file by file, its status, the name it had
-    before a rename, and its patch's hunks or its contents' id."""
+    base branch commit the comparison starts from (the merge base), and each changed file by name."""
 
     merge_base: str
-    files: dict[str, tuple[Any, ...]]
+    files: dict[str, FileChange]
 
 
 def comparison_files(token: str, path: str, what: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -331,29 +392,31 @@ def changes_at(token: str, base: str, commit: str) -> Changes:
     merge_base_sha = merge_base.get("sha") if isinstance(merge_base, dict) else None
     if not isinstance(merge_base_sha, str) or not COMMIT.fullmatch(merge_base_sha):
         raise Unclear(f"GitHub's answer for {what} names no merge base")
-    changes: dict[str, tuple[Any, ...]] = {}
+    changes: dict[str, FileChange] = {}
     for file in files:
         patch = file.get("patch")
         contents = file.get("sha")
+        # A rename counts as a change, so the name it had goes in too.
+        previous = file.get("previous_filename")
+        change = FileChange(file["status"], previous if isinstance(previous, str) else None, None, None)
         if isinstance(patch, str):
-            content: tuple[Any, ...] = ("patch", hunks(patch, what))
+            change = change._replace(patch=hunks(patch, what))
         elif isinstance(contents, str) and COMMIT.fullmatch(contents):
             # GitHub gives no patch for a binary file or a very large one: its contents' id stands for it, so any
             # change to it, even one a rebase made, counts, and so does any change the base branch made to it.
-            content = ("contents", contents)
+            change = change._replace(contents=contents)
         else:
             raise Unclear(f"{what} gives neither a patch nor the contents of a changed file")
-        # A rename counts as a change, so the name it had goes in too.
-        changes[file["filename"]] = (file["status"], file.get("previous_filename"), content)
+        changes[file["filename"]] = change
     return Changes(merge_base_sha, changes)
 
 
-def without_lines(changes: Changes) -> dict[str, tuple[Any, ...]]:
+def without_lines(changes: Changes) -> dict[str, FileChange]:
     """The changes with every hunk's line numbers left out, so an edit that only moved up or down the file reads the
     same."""
     return {
-        name: (status, previous, (kind, tuple(hunk.text for hunk in value) if kind == "patch" else value))
-        for name, (status, previous, (kind, value)) in changes.files.items()
+        name: file if file.patch is None else file._replace(patch=tuple(Hunk(0, 0, hunk.text) for hunk in file.patch))
+        for name, file in changes.files.items()
     }
 
 
@@ -386,19 +449,21 @@ def same_places(token: str, reviewed: Changes, pushed: Changes) -> bool:
         moved: dict[str, list[Edit] | None] = {}
     else:
         moved = base_edits(token, reviewed.merge_base, pushed.merge_base)
-    for name, (_, previous, (kind, before)) in reviewed.files.items():
-        if kind != "patch":
+    for name, file in reviewed.files.items():
+        if file.patch is None:
             # Only the contents' id stands for this file, and it does not say whether the pull request still makes the
             # base branch's change to it or now undoes it. So any change the base branch made to it cannot be told.
-            if name in moved or (isinstance(previous, str) and previous in moved):
+            if name in moved or (file.previous is not None and file.previous in moved):
                 raise Unclear(f"the base branch changed {name}, which GitHub gives no patch for")
             continue
-        after = pushed.files[name][2][1]
+        after = pushed.files[name].patch
+        if after is None:
+            return False
         # The hunks' start lines are in the file before the pull request's change: the one it renamed, if it did.
-        changed = moved.get(previous if isinstance(previous, str) else name, [])
+        changed = moved.get(file.previous or name, [])
         if changed is None:
             raise Unclear(f"the base branch added, removed or renamed {name}, or GitHub gives no patch for it")
-        for old, new in zip(before, after, strict=True):
+        for old, new in zip(file.patch, after, strict=True):
             if new.start != old.start + moved_by(changed, old):
                 return False
     return True
@@ -421,10 +486,13 @@ def unchanged(token: str, decision: dict[str, Any], number: int, head_sha: str, 
     if attested is None:
         print("No review attestation by the review agent names the commit it reviewed, so none is compared with")
         return False
-    if not is_ancestor(token, attested, before):
-        print(f"The last reviewed commit, {attested}, is not the commit before the push or an ancestor of it")
+    if base_changed_since(token, number, attested.posted):
+        print("The pull request's base branch was changed after the last review, so the changes against it are new")
         return False
-    reviewed = changes_at(token, base_ref, attested)
+    if not is_ancestor(token, attested.commit, before):
+        print(f"The last reviewed commit, {attested.commit}, is not the commit before the push or an ancestor of it")
+        return False
+    reviewed = changes_at(token, base_ref, attested.commit)
     pushed = changes_at(token, base_ref, head_sha)
     if without_lines(reviewed) != without_lines(pushed):
         return False
