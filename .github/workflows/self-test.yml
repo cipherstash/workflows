@@ -2,13 +2,14 @@
 # place of the real Claude code-review routine. The stub only posts a comment naming the request it received, so a test
 # run is fast and cheap and never starts a real review.
 #
-# When a pull request here is opened, reopened or marked ready for review, or a review is requested (or re-requested)
-# from the review agent, cipherstash-agent, the review job calls this pull request's own version of
+# When a pull request here is opened, reopened or marked ready for review, commits are pushed to it, or a review is
+# requested (or re-requested) from the review agent, cipherstash-agent, the review job calls this pull request's own version of
 # .github/workflows/claude-review.yml (`$/`, GitHub's form for this repository at the exact
 # commit that is running, not a pinned commit), with the stub's trigger id and token. The
 # verify job then fails if the review workflow decided not to request a review, naming the skip reason, if the request
 # was of the wrong kind for the event, or if it was not sent, and otherwise waits a few minutes for the stub's reply
-# naming this run attempt.
+# naming this run attempt. It passes a settle wait of 1 minute, so a run for a push stays quick; a push superseded by
+# a newer push within that minute passes without a reply, because the newer push's own run is tested.
 #
 # A comment command, a new pull request comment whose first line is `@cipherstash-agent review`, runs the test too,
 # and the verify job also checks that the comment got the review workflow's 👀 reaction. A comment always
@@ -20,9 +21,10 @@
 # membership is private as CONTRIBUTOR or NONE, so the commenter's author_association cannot tell who may ask.
 #
 # Pull requests from forks (which get none of this repository's secrets) and pull requests opened by bots are not
-# tested, and neither are drafts when they are opened or reopened: the skipped job says why. Marking a draft ready, or
-# requesting a review from the review agent, runs the test; the review workflow takes a requested reviewer on a draft
-# too. A review requested from anyone else, or from a team, or on a closed pull request, starts no job at all, not even
+# tested, and neither are drafts when they are opened or reopened, pushes to a draft (the review workflow never
+# reviews them), or pushes made by a bot (which the review workflow skips): the skipped job says why. Marking a draft
+# ready, or requesting a review from the review agent, runs the test; the review workflow takes a requested reviewer on
+# a draft too. A review requested from anyone else, or from a team, or on a closed pull request, starts no job at all, not even
 # the skipped one: the review workflow would skip a closed pull request, and the verify job would fail for it.
 #
 # Needs, as repository settings (never the real routine's trigger or token):
@@ -37,7 +39,7 @@ name: Self-test
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review, review_requested]
+    types: [opened, reopened, ready_for_review, review_requested, synchronize]
   # Runs with this repository's secrets, from main, for any comment on an issue or pull request here. Only a team
   # member's comment command is acted on: the review job's condition filters out comments that cannot be one, and the
   # review workflow checks every rule itself, team membership included. No job checks out or runs the pull request's
@@ -66,7 +68,8 @@ jobs:
       || (github.event.requested_reviewer.login == 'cipherstash-agent' && github.event.pull_request.state == 'open'))
       && ((github.event.action != 'review_requested' && github.event.pull_request.draft)
       || github.event.pull_request.head.repo.full_name != github.repository
-      || github.event.pull_request.user.type == 'Bot')
+      || github.event.pull_request.user.type == 'Bot'
+      || (github.event.action == 'synchronize' && github.event.sender.type == 'Bot'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -76,13 +79,19 @@ jobs:
           DRAFT: ${{ github.event.action != 'review_requested' && github.event.pull_request.draft }}
           FROM_THIS_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          PUSH: ${{ github.event.action == 'synchronize' }}
+          SENDER_TYPE: ${{ github.event.sender.type }}
         run: |
-          if [[ "$DRAFT" == true ]]; then
+          if [[ "$DRAFT" == true && "$PUSH" == true ]]; then
+            reason="the push is to a draft; pushes to a draft are never reviewed, and marking it ready for review runs the test"
+          elif [[ "$DRAFT" == true ]]; then
             reason="the pull request is a draft; marking it ready for review, or requesting a review from cipherstash-agent, runs the test"
           elif [[ "$FROM_THIS_REPOSITORY" != true ]]; then
             reason="the pull request comes from a fork, which gets none of this repository's secrets"
           elif [[ "$AUTHOR_TYPE" == Bot ]]; then
             reason="the pull request was opened by a bot, which gets none of this repository's secrets and whose requests the review workflow skips"
+          elif [[ "$PUSH" == true && "$SENDER_TYPE" == Bot ]]; then
+            reason="the push was made by a bot, whose pushes the review workflow skips"
           else
             reason="unknown"
           fi
@@ -91,7 +100,8 @@ jobs:
 
   # Calls the review workflow with the stub routine's trigger and token: this pull request's own version for a
   # pull_request event, and main's for a comment. A draft is tested only for a requested reviewer or a comment
-  # command, which the review workflow takes on drafts too.
+  # command, which the review workflow takes on drafts too. A push is tested only when a person made it, because the
+  # review workflow skips a bot's push; only a push is filtered on its sender.
   #
   # For a comment, the condition is a filter only, and lets through nothing the review workflow would skip as not a
   # comment command, so a red test always means something: the first line must be `@cipherstash-agent review` followed
@@ -115,7 +125,8 @@ jobs:
       || (github.event.requested_reviewer.login == 'cipherstash-agent' && github.event.pull_request.state == 'open'))
       && (github.event.action == 'review_requested' || github.event.pull_request.draft == false)
       && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.type != 'Bot')
+      && github.event.pull_request.user.type != 'Bot'
+      && (github.event.action != 'synchronize' || github.event.sender.type != 'Bot'))
       || (github.event_name == 'issue_comment'
       && github.event.action == 'created'
       && github.event.issue.pull_request
@@ -136,6 +147,8 @@ jobs:
     with:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_INTEGRATION_TEST_TRIGGER_ID }}
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
+      # A short settle wait, so a run for a push stays quick. Two pushes within a minute still test the superseded skip.
+      settle-minutes: 1
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}
       CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}
@@ -148,10 +161,12 @@ jobs:
     if: ${{ !cancelled() && needs.review.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Reads the pull request's comments, and a comment's reactions. This repository is public, so the checkout below
-    # needs no contents permission, as the review workflow's own jobs show.
+    # Reads the pull request's comments, and a comment's reactions, and for a push the settle wait skipped, the pull
+    # request itself. This repository is public, so the checkout below needs no contents permission, as the review
+    # workflow's own jobs show.
     permissions:
       issues: read
+      pull-requests: read
     env:
       # Where the checkout step below puts this repository's step files, as in the review workflow's jobs.
       WORKFLOW_FILES: ${{ github.workspace }}/.cipherstash-workflows
@@ -173,6 +188,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DECISION: ${{ needs.review.outputs.decision }}
           SENT: ${{ needs.review.outputs.sent }}
+          # The settle job's own decision, empty when it did not run: a push's superseded, draft or closed skip passes
+          # only when the settle wait made it.
+          SETTLE_DECISION: ${{ needs.review.outputs.settle-decision }}
+          # For a push the settle wait skipped: the pull request to read and the commit after the push, so the step
+          # can check the pull request is in the state the skip names. Empty for other events.
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+          PUSHED_COMMIT: ${{ github.event.after }}
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}

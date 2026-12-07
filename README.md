@@ -58,8 +58,23 @@ Punctuation straight after `review`, as in `@cipherstash-agent review!`, means t
 - Once the review agent has posted a review, the re-request button in the Reviewers box should also send a new request. This is expected, but it has not been tried yet.
 - There is no reaction and no instructions. To add instructions, use the comment command.
 
+**Push**: commits are pushed to a pull request that is ready (not a draft).
+It is off unless the caller lists the `synchronize` event (see [Turning on Push reviews](#turning-on-push-reviews)).
+
+- The requester is the pull request's author, gated as for Ready: it must be a team member, and a pull request opened by the review agent is reviewed without a membership check.
+- The person who pushed is not checked for team membership, because only people with write access can push to a branch in the repository. So pushes by the review agent, such as an agent pushing its fixes, are reviewed like anyone else's.
+- It skips, in this order: closed or merged pull requests, drafts, pull requests from bots, pull requests from forks (including deleted forks), and pushes made by bots.
+- Pushes to a draft are never reviewed, so work in progress can be pushed freely. Marking the draft ready still makes a Ready request, which reviews the whole pull request.
+- The request names the commit before the push and the commit after it, and asks for a review of the changes between them, with the whole pull request as context. It also asks for the earlier changes not yet reviewed: when the review agent's last review attestation on the pull request names a commit that is an ancestor of the commit before the push, the review starts there. So the commits of a push that got no review of its own, such as one replaced by a newer push before its review was requested, are reviewed with the next push. Only the review agent's attestations count, so another commenter cannot move the start. If the commit before the push is not an ancestor of the commit after it, as after a force push or a rebase, it asks for a review of the whole pull request instead. A push made while an earlier review is still running can repeat that review's changes, because that review has not posted its attestation yet. It asks to leave out changes that only came from merging the base branch in, such as GitHub's "Update branch" button.
+- A commit is named only when its id is exactly 40 lower-case hex characters. If the commit before the push is missing or is not, the request asks for a review of the whole pull request. If the commit after the push is missing or is not, the settle wait cannot tell a newer push from this one, so it skips the request with the reason `settle-check-failed`. GitHub always sends both, so neither happens in practice.
+- It does not fire at once. It waits for pushes to settle: 5 minutes by default, set by the `settle-minutes` input. Then it reads the pull request once, and sends the request only if the pull request is still open, still ready, and its head is still the commit after the push. Otherwise it skips, with the reason `superseded` (a newer push came), `draft` or `closed`, and the newer push's own request goes on, unless that request is itself skipped. So a burst of pushes gets one review, of the last push. Each skip ends green, with the reason in the run's summary.
+- That review also covers the commits of the earlier pushes in the burst, because a Push request also asks for an earlier push's commits not yet reviewed.
+- A newer push supersedes an earlier one even when the newer push's own request is skipped, for example because a bot made it. Then no review is sent and both runs end green. The commits are reviewed with the next push that is sent, or at once with the comment command.
+- A comment command or a requested reviewer never waits for a Push request, and is never cancelled by one. If both arrive within the wait, the pull request can get two reviews; each names the commit it reviewed.
+- There is no reaction and no instructions.
+
 GitHub does not let you request a pull request's author as its reviewer.
-So on pull requests that `cipherstash-agent` opened, only Ready and the comment command can request a review.
+So on pull requests that `cipherstash-agent` opened, only Ready, Push and the comment command can request a review.
 
 If a pull request is opened with `cipherstash-agent` already requested as a reviewer, GitHub is expected to send both the `opened` event and a review request for the agent. This has not yet been confirmed by a live run (#45).
 When the agent is in the `opened` event's requested reviewers, the **Requested reviewer** request is the one that fires, so the pull request gets one review.
@@ -94,6 +109,29 @@ The reusable workflow's team membership check is the gate that decides who may r
 For `review_requested` events, the `if:` also lets through only requests for `cipherstash-agent`, so a request for another reviewer does not start the workflow. Other `pull_request` events are not filtered.
 If you set the `review-agent` input, change every `cipherstash-agent` in the `if:` to match: the `@cipherstash-agent` mention and both reviewer checks. Changing only the mention drops every review request for your agent.
 
+#### Turning on Push reviews
+
+Push reviews are off unless the caller asks for them.
+To turn them on, add `synchronize` to the caller's `pull_request` types:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, review_requested, synchronize]
+```
+
+Nothing else changes: the calling job's `if:` already lets every `synchronize` event through, and no new permission is needed.
+The example caller does not list `synchronize`, and its header says how to add it.
+
+Each push to a ready pull request then waits for pushes to settle, and requests a review if no newer push came in the wait. Each review starts a Claude session and posts a review.
+The caller must pin a release that has Push reviews. An older release skips the event as `not-a-review-request`, so adding it early does no harm.
+
+To change the settle wait, pass `settle-minutes`, a whole number from 0 to 30, in the calling job's `with:`.
+A shorter wait reviews sooner but batches fewer pushes. A wait of 0 checks the pull request at once, so almost every push gets its own review.
+
+The wait costs runner time. On a public repository, runner minutes are free.
+On a private repository, each push to a ready pull request holds a runner for the wait, so about 5 billed minutes per push at the default, whether or not the push is then reviewed.
+
 GitHub runs `issue_comment` workflows from the repository's default branch, not from the pull request's branch.
 So the comment command works only once the caller is merged into the default branch.
 A pull request that adds the caller can test the Ready path and the requested reviewer, but not the comment command.
@@ -118,22 +156,25 @@ The workflow uses it to get a short-lived token and look up whether the requeste
 | `team` | no | `developers` | The slug of the team, in the calling repository's organisation, whose members may request a review. |
 | `app-client-id` | yes | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. |
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
+| `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
 
 Both secrets, `CLAUDE_ROUTINE_TOKEN` and `CLAUDE_REVIEW_APP_PRIVATE_KEY`, are required and must be passed explicitly, as the example does.
 
-The workflow has two outputs, for a caller that checks what happened, such as this repository's [self-test](#self-test):
+The workflow has three outputs, for a caller that checks what happened, such as this repository's [self-test](#self-test):
 
 | Output | What it is |
 | --- | --- |
-| `decision` | The request decision, as JSON, such as `{"decision":"skip","reason":"draft"}`. See [Output](#output). |
+| `decision` | The final request decision, as JSON, such as `{"decision":"skip","reason":"draft"}`. See [Output](#output). For a Push request, it is the decision after the settle wait, such as `{"decision":"skip","reason":"superseded"}`. |
+| `settle-decision` | The settle job's decision, as JSON, for a Push request the decide job passed on to the settle wait; otherwise empty. A skip in `decision` that matches it was made by the settle wait. |
 | `sent` | `true` only when the routine trigger accepted the review request; otherwise empty. |
 
 ### What a run shows
 
-A run has up to three jobs:
+A run has up to four jobs:
 
-- `decide` reads the event and decides. It writes a one-line summary, such as `Claude review: skipped (draft)`, to the run's summary page. A line break in a reason is flattened to a space, so a reason cannot start a workflow command. It does not fail: every step that can fail is allowed to, and the decision then becomes a skip with the reason `decision-failed`.
-- `fire` sends the request to the routine trigger. It runs only when `decide` decided to fire. It sends the request once, with no retry, and does not follow a redirect. Only a `2xx` answer counts as sent. A failed request shows as a failed step with an error, but the job and the check stay green. The error says what is known about the request:
+- `decide` reads the event and decides. It writes a one-line summary, such as `Claude review: skipped (draft)`, to the run's summary page. A line break in a reason is flattened to a space, so a reason cannot start a workflow command. It does not fail: every step that can fail is allowed to, and the decision then becomes a skip with the reason `decision-failed`. For a Push request, its line says `Claude review: waiting for pushes to settle (push, ...)`, and `settle` writes the final one.
+- `settle` is the settle wait. It runs only for a Push request that `decide` decided to fire. It waits `settle-minutes`, then reads the pull request once with the job's own token, with no retry and without following a redirect. It passes the request on if the pull request is still open, still ready and its head is still the commit after the push, and writes `Claude review: requested (push, ...)`. Otherwise it writes the skip, such as `Claude review: skipped (superseded)`. Anything but a clear answer from GitHub is the skip `settle-check-failed`, with an error. It does not fail, and it is never cancelled: it has no concurrency group, so a superseded request ends on its own as a green skip.
+- `fire` sends the request to the routine trigger. It runs only when `decide` decided to fire and, for a Push request, `settle` passed it on. It sends the request once, with no retry, and does not follow a redirect. Only a `2xx` answer counts as sent. A failed request shows as a failed step with an error, but the job and the check stay green. The error says what is known about the request:
   - `Could not reach the routine trigger (<kind>); no review was requested`: the connection was refused, the name did not resolve, or another failure came before the request went out. A re-run is safe.
   - `The routine trigger did not answer in time (<kind>); the request may have been received, so check for a review before re-running`: no answer within the time limit.
   - `The routine trigger dropped the connection (<kind>); the request may have been received, so check for a review before re-running`: the connection closed after the request was sent. In both of these cases the routine may already have accepted the request, so a re-run could review twice.
@@ -143,9 +184,12 @@ A run has up to three jobs:
   If the job could not check out its step file, no reaction is added, and the run shows a warning, but the check stays green. A failed checkout also prints its own error annotation, which is not a red check.
 
 `decide` and `fire` hold no permissions.
+`settle` holds only `pull-requests: read`, and no secrets, because it runs for minutes.
 `react` holds only `issues: write` and `pull-requests: write`.
 GitHub documents `issues: write` as the permission for adding a reaction to an issue or pull request comment, but on a pull request's comment it refused a token with only that (HTTP 403), so the job also holds `pull-requests: write`.
-Only one `fire` runs per pull request at a time, whichever kind of review request started it: a second waits rather than cancelling the first. If a third arrives while the second is still waiting, GitHub's concurrency rules replace the second with it, and the replaced run sends nothing, and its `fire` job shows as cancelled. This is because the group uses `cancel-in-progress: false`, which keeps only one waiting run. The running one is never cancelled, and the newest request is the one that waits.
+For each pull request there are two queues. Ready, comment command and requested-reviewer requests share one, and Push requests have the other. Only one `fire` runs at a time in each queue: a second waits rather than cancelling the first. If a third arrives while the second is still waiting, GitHub's concurrency rules replace the second with it, and the replaced run sends nothing, and its `fire` job shows as cancelled. This is because each queue uses `cancel-in-progress: false`, which keeps only one waiting run. The running one is never cancelled, and the newest request is the one that waits.
+Because Push requests have their own queue, a push never replaces or delays a waiting comment command, requested-reviewer request or Ready request. A newer push can still replace a push that is waiting.
+The cost is that a Push `fire` can run at the same time as a `fire` of another kind for the same pull request, so both requests are sent at once. This is a deliberate change from #50, which kept one queue for every kind. In one queue, GitHub keeps only one waiting run, so a push could replace a waiting comment command, and an explicit request must always be sent.
 
 ## The request decision
 
@@ -177,8 +221,9 @@ Exactly one of:
 - `{"decision": "skip", "reason": "<reason>"}`: no review.
 - `{"decision": "lookup", "requester": "<login>"}`: look up whether the requester is a team member, then run the decision again with `membership` set. Only returned when `membership` is `null`.
 - `{"decision": "fire", "kind": "<kind>", "requester": "<login>", "pull_request": {"number": <n>, "url": "<url>"}, "react": <true or false>, "text": "<request text>"}`: fire the routine trigger with `{"text": <text>}`, then add the 👀 reaction if `react` is `true`.
-  `kind` is `ready`, `comment-command` or `requested-reviewer`.
+  `kind` is `ready`, `comment-command`, `requested-reviewer` or `push`.
   A comment command's decision also has `comment_id`, the comment to react to, and `instructions`, the comment's instructions or `null` if it has none. Only a comment command reacts.
+  A push's decision also has `head_sha`, the commit after the push, so later jobs can check it without reading the event again. It is `null` if the event's `after` is not a 40-character lower-case hex commit id.
   The text starts with two paragraphs: `Review pull request #<n> in <owner/repo>: <url>`, then `Kind of review request: <kind>.`, which names the kind of review request.
   If the input has a `run_url` that is a workflow run's link, a third paragraph names it: `Sent by workflow run: <run_url>`. So a review shows which run asked for it, and the [self-test](#self-test) can match the stub's reply to its own attempt. Any other `run_url` is left out.
   A comment command with instructions adds a last paragraph:
@@ -192,16 +237,27 @@ Exactly one of:
 
   The block is always the end of the text, so a `>>>` line inside the instructions cannot end it early and add text after it.
 
+  A push adds a last paragraph that names the commits, when the event's `before` and `after` are both 40-character lower-case hex commit ids:
+
+  ```text
+  Commits pushed: the pull request moved from commit <before> to commit <after>. Review the changes from <before> to <after>, with the whole pull request as context. An earlier push may have had no review of its own, for example when a newer push replaced it before its review was requested, so also review the earlier changes not yet reviewed: if the last review attestation that <review agent> posted on this pull request names a commit that is an ancestor of <before>, start from that commit instead of <before>. If <before> is not an ancestor of <after>, as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in.
+  ```
+
+  Otherwise its last paragraph is `Commits pushed: not known. Review the whole pull request.`
+  No other text from the event goes into a push's request: only the checked commit ids, the pull request's number and URL, and the repository's name.
+
 ### Reasons for skipping
 
 | Reason | When |
 | --- | --- |
-| `not-a-review-request` | The event is not a review request, or has no author, comment author or sender to act as the requester (a payload whose `user` or `sender` is `null`). For example a push to a pull request (`synchronize`), a comment on an issue rather than a pull request, an edited or deleted comment, or a review requested from someone other than the review agent or from a team. |
+| `not-a-review-request` | The event is not a review request, or has no author, comment author or sender to act as the requester (a payload whose `user` or `sender` is `null`). For example a pull request labelled or edited, a comment on an issue rather than a pull request, an edited or deleted comment, or a review requested from someone other than the review agent or from a team. |
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
-| `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. |
-| `draft` | The pull request is a draft. Only Ready skips drafts. |
-| `bot` | The requester is a bot. No membership lookup is made. |
-| `review-agent` | The requester is the review agent. No membership lookup is made. Ready does not skip this: it reviews the agent's own pull requests. |
+| `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
+| `draft` | The pull request is a draft. Only Ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
+| `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead, unless it is itself skipped, such as a bot's push. Ends green. |
+| `settle-check-failed` | Push only: after the settle wait, whether the push was superseded could not be checked. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave an answer that is malformed or larger than 1 MiB; or the `settle-minutes` input is not a whole number from 0 to 30; or the `settle` job could not check out or run its step file. The request is not sent, and the run shows an error. |
+| `bot` | The requester is a bot. For Push, the pull request's author or the person who pushed is a bot. No membership lookup is made. |
+| `review-agent` | The requester is the review agent. No membership lookup is made. Ready and Push do not skip this: they review the agent's own pull requests. |
 | `review-agent-requested` | A pull request was opened with the review agent among the `opened` event's requested reviewers, and no earlier reason (such as `draft`, `bot` or `fork`) applies. Only Ready skips this, and only on opening: the Requested reviewer request that GitHub sends with it is the one that can fire. |
 | `fork` | The pull request comes from a fork, or from a fork that was deleted. Comment commands are not skipped for this. |
 | `not-a-team-member` | The requester is not an active member of the team. |
@@ -220,17 +276,19 @@ The code for these steps is in the `steps/` directory:
 | --- | --- |
 | `steps/lookup.py` | The membership lookup, in the `decide` job. |
 | `steps/report.py` | The last step of the `decide` job. It passes on the decision, or the `decision-failed` skip, and writes the summary line. |
+| `steps/settle.py` | The settle wait's check, in the `settle` job. |
 | `steps/fire.py` | The request to the routine trigger, in the `fire` job. |
 | `steps/react.py` | The 👀 reaction, in the `react` job. |
 | `steps/verify.py` | The [self-test](#self-test)'s check, in the `verify` job of `.github/workflows/self-test.yml`. It is not part of the reusable workflow. |
 | `steps/helpers.py` | Code every step shares: sending one request within the time limits without following a redirect, GitHub API headers, annotations, step outputs and hiding a token. |
 
 The `decide` job checks out `steps/` with the request decision, as described above.
-The `fire` and `react` jobs check out `steps/` in the same way, because a job cannot see another job's files.
+The `settle`, `fire` and `react` jobs check out `steps/` in the same way, because a job cannot see another job's files.
 Each of these checkouts is the step that comes first in its job, and a test checks that they all use the same settings.
 Each job names its checkout in its `env` as `WORKFLOW_FILES`.
 Each Python step names its file there in its `env` as `STEP_FILE`, and its short `bash` script runs that file with the runner's `python3`.
 If the report's file was not checked out, the step still writes the `decision-failed` skip, an error and the summary line by itself.
+If the settle check's file or the helper module was not checked out, or cannot run, the step writes the `settle-check-failed` skip, an error and the summary line by itself.
 If the routine call's file was not checked out, the step sends nothing and shows an error.
 If the reaction's file or the helper module was not checked out, or the helper module cannot be loaded, the step adds no reaction and shows a warning.
 
@@ -255,7 +313,7 @@ So a pull request that changes only the reusable workflow is still reviewed by t
 A pull request that changes `code-review.yml` itself can change what reviews it, as in any repository, so read such a change closely.
 The [self-test](#self-test) tests the pull request's own version instead, against the stub routine.
 
-Both listen to the same events, so a pull request here usually gets a real review and a self-test run.
+Both listen to the same events, except that the self-test also listens to pushes (`synchronize`), so a pull request here usually gets a real review and a self-test run, and a push to it gets only a self-test run.
 Their filters differ: the self-test skips some pull requests and comments that still get a real review, such as pull requests from forks.
 Their requests to the routines are queued separately, because the reusable workflow's concurrency group names the calling workflow.
 
@@ -276,24 +334,30 @@ The stub only posts a comment saying it received the request, so a test run is f
 
 ### What it does
 
-[`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs when a pull request in this repository is opened, reopened or marked ready for review, when someone requests a review from the review agent, `cipherstash-agent`, on a pull request here, and when someone posts a comment command on a pull request here (see [Comment commands](#comment-commands)).
+[`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs when a pull request in this repository is opened, reopened or marked ready for review, when commits are pushed to it, when someone requests a review from the review agent, `cipherstash-agent`, on a pull request here, and when someone posts a comment command on a pull request here (see [Comment commands](#comment-commands)).
 
-1. The `review` job calls `.github/workflows/claude-review.yml` by GitHub's self-repository form, `uses: $/.github/workflows/claude-review.yml`, which names this repository at the exact commit that is running. (`$/` needs github.com and runner 2.336.0 or later.) For a Ready or requested-reviewer request, that is the pull request's own version, so the version under test is the one in the pull request. For a comment command, it is `main`'s version (see [Comment commands](#comment-commands)). The job passes the stub routine's trigger id and token, never the real routine's.
+1. The `review` job calls `.github/workflows/claude-review.yml` by GitHub's self-repository form, `uses: $/.github/workflows/claude-review.yml`, which names this repository at the exact commit that is running. (`$/` needs github.com and runner 2.336.0 or later.) For a Ready, Push or requested-reviewer request, that is the pull request's own version, so the version under test is the one in the pull request. For a comment command, it is `main`'s version (see [Comment commands](#comment-commands)). The job passes the stub routine's trigger id and token, never the real routine's.
 2. The review workflow decides, as it would for any repository. For a review requested from `cipherstash-agent`, the person who requested it must be a member of the `@cipherstash/developers` team, as for any requested reviewer. If it decides to request a review, it sends the request to the stub. The request text includes a link to this run attempt, `<server>/<repo>/actions/runs/<id>/attempts/<n>`.
 3. The stub posts a comment on the pull request, echoing the attempt's link.
-4. The `verify` job checks the review workflow's decision. The request must be a Ready request when the pull request was opened, reopened or marked ready, and a requested-reviewer request when a review was requested. If it decided to request a review of the right kind and sent the request, the job reads the pull request's comments every 15 seconds, for up to 5 minutes, until it finds a comment that contains `integration-test: received` and this attempt's link. Only a comment posted by the stub routine's account, `cipherstash-agent` (the `REPLY_AUTHOR` setting in the workflow; the login is compared without regard to case), counts, so someone else cannot pass the test by posting the marker on a public pull request. The comment author's standing in the repository (`author_association`) is not used, because the job's token may see a different standing for an account with private organisation membership. It then shows the reply, and its author, in a notice and in the run's summary.
+4. The `verify` job checks the review workflow's decision. The request must be a Ready request when the pull request was opened, reopened or marked ready, a Push request when commits were pushed, and a requested-reviewer request when a review was requested. If it decided to request a review of the right kind and sent the request, the job reads the pull request's comments every 15 seconds, for up to 5 minutes, until it finds a comment that contains `integration-test: received` and this attempt's link. Only a comment posted by the stub routine's account, `cipherstash-agent` (the `REPLY_AUTHOR` setting in the workflow; the login is compared without regard to case), counts, so someone else cannot pass the test by posting the marker on a public pull request. The comment author's standing in the repository (`author_association`) is not used, because the job's token may see a different standing for an account with private organisation membership. It then shows the reply, and its author, in a notice and in the run's summary.
+
+The self-test passes a settle wait of 1 minute, so a run for a push stays quick.
+If a newer push comes within that minute, the earlier push's run passes without a reply: the review workflow skips it as `superseded`, and the `verify` job says so in a notice, `Push not reviewed`, and in the run's summary. The newer push's run is the one that is tested. So two pushes within a minute get one stub reply, for the second push. A push whose pull request is made a draft or closed during the wait passes the same way, with the reason `draft` or `closed`.
 
 The test is skipped, and the `skipped` job says why in a notice, for:
 
 - drafts, when they are opened or reopened. Marking the draft ready for review, or requesting a review from `cipherstash-agent`, runs the test. The review workflow takes a requested reviewer on a draft, so the test does too.
 - pull requests from forks. GitHub gives them none of this repository's secrets, so the stub could not be called.
 - pull requests opened by bots, such as Dependabot. They get none of this repository's secrets either, and the review workflow skips their Ready requests.
+- pushes to a draft. The review workflow never reviews them. Marking the draft ready for review runs the test.
+- pushes made by a bot, which the review workflow skips.
 
 A pull request opened with `cipherstash-agent` already in Reviewers starts no job for its `opened` event either: the Requested reviewer request that comes with it runs the test, or the `skipped` job for a fork or a bot's pull request.
 
 A review requested from anyone other than `cipherstash-agent`, or from a team, starts no self-test job at all, not even the `skipped` job, so ordinary review requests add nothing to the pull request's checks.
 
-The test covers all three kinds of review request: Ready, requested-reviewer and comment command.
+The test covers all four kinds of review request: Ready, Push, requested-reviewer and comment command.
+This repository's own caller, `code-review.yml`, does not list `synchronize`, so a push here gets a self-test run but no real review.
 
 ### Comment commands
 
@@ -369,7 +433,7 @@ Each attempt looks only for a reply that names its own attempt's link, so a repl
 
 ### Running the test again
 
-Pushing new commits does not run the self-test again. A comment command does not help here, because it tests `main`, not the pull request (see [Comment commands](#comment-commands)). To test a pull request's latest commit:
+Pushing new commits to a ready pull request runs the self-test again, as a Push request, against the pushed commit. A comment command does not help here, because it tests `main`, not the pull request (see [Comment commands](#comment-commands)). To test a draft's latest commit, or to test the same commit again without pushing:
 
 - Request a review from `cipherstash-agent` in the pull request's Reviewers box. If it was requested before, use the re-request button next to its name. This works on drafts too.
 - Or mark the pull request as a draft, and then as ready for review again.
@@ -385,7 +449,7 @@ A pull request that is opened with `cipherstash-agent` already in Reviewers send
 The `opened` event starts no self-test job, because the review workflow would skip it; the `review_requested` event runs the test, or the `skipped` job for a fork or a bot's pull request.
 
 Only one request is sent at a time for a pull request, so the second waits. A third request that arrives while the second is waiting replaces the waiting one (see `concurrency` above).
-The replaced run's `verify` job then reports that the request was not sent, because its `fire` job was cancelled. That failure is expected, and the newer run tests the commit.
+The replaced run's `verify` job then reports that the request was not sent, because its `fire` job was cancelled. That failure is expected. For Ready and the other kinds the newer run tests the same commit; for Push the newer run tests the newer push, whose review also covers the replaced push's commits.
 
 "Re-run all jobs" tests the same commit again, and gets a new attempt, with a new attempt link.
 On a comment command run, the 👀 from the first attempt is still on the comment after "Re-run all jobs". So the reaction check cannot tell the attempts apart. The reply check still can, because it names the attempt's link.
@@ -452,11 +516,11 @@ Every Python step runs from a file in `steps/`, so none keeps its own copy of th
 
 To add a new Python step:
 
-1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_the_lookup_the_report_the_routine_call_and_the_reaction_run_from_files`).
+1. Write it as a file in `steps/`, importing what it needs from `steps/helpers.py`. Give it a name that is not a standard library module's, such as `notify.py` rather than `email.py`: a test checks this. Give every function type hints, add the module to the list of step files in `pyproject.toml` (see [Linting and type checking](#linting-and-type-checking)), and add the step to the exact set asserted in `tests/test_python_steps.py` (`test_the_lookup_the_report_the_settle_check_the_routine_call_and_the_reaction_run_from_files`).
 2. In the workflow, give the step an `id`, its file as `STEP_FILE` in its `env`, and a `bash` script that runs the file, or does something safe if the file is missing. If its job has no checkout of this repository yet, copy the `checkout` step from the `fire` job to the start of the job.
 3. Add `tests/test_<step>.py`, running the file with `run_step`, and the `bash` script with `run_step_as_written`.
 
-`tests/test_decision_file.py` checks that each file the workflow runs from its checkout exists in this repository and is included in the checkout of its own job, and that the `decide`, `fire` and `react` jobs check out this repository in the same way. So a renamed file fails the tests rather than every run.
+`tests/test_decision_file.py` checks that each file the workflow runs from its checkout exists in this repository and is included in the checkout of its own job, and that the `decide`, `settle`, `fire` and `react` jobs check out this repository in the same way. So a renamed file fails the tests rather than every run.
 
 ### Linting and type checking
 

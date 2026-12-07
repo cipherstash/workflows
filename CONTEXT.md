@@ -5,7 +5,7 @@ Reusable GitHub Actions workflows shared by CipherStash repositories, starting w
 ## Language
 
 **Review request**:
-A GitHub event that asks for a Claude review of one pull request: the pull request becoming ready, a comment command, or a requested reviewer.
+A GitHub event that asks for a Claude review of one pull request: the pull request becoming ready, a comment command, a requested reviewer, or a push.
 _Avoid_: trigger, review trigger
 
 **Ready**:
@@ -19,6 +19,18 @@ _Avoid_: mention, slash command
 **Requested reviewer**:
 The review request made by requesting a review from the review agent in a pull request's Reviewers box.
 _Avoid_: assigned reviewer
+
+**Push**:
+The review request made when commits are pushed to a pull request that is ready (not a draft). It asks for a review of the commits pushed, and of an earlier push's commits that got no review of their own, with the whole pull request as context. It is sent only after the settle wait. A caller turns it on by listing the pull request `synchronize` event.
+_Avoid_: sync, update, review on push
+
+**Settle wait**:
+The minutes a Push request waits before it is sent, so a burst of pushes gets one review (5 by default, set by the `settle-minutes` input). After the wait, the request is sent only if the pull request is still open and ready and no newer commit was pushed; otherwise it is skipped as superseded, draft or closed. The one review covers the earlier pushes' commits too, because a Push request asks for every change not yet reviewed. A newer push supersedes even when its own request is skipped, such as a bot's push; then no review is sent, and the commits are reviewed with the next push that is.
+_Avoid_: debounce, delay, cooldown
+
+**Superseded push**:
+A push whose Push request is not sent because a newer push came during the settle wait. Its commits are reviewed with the next Push request that is sent, which starts from the last commit the review agent's review covered.
+_Avoid_: skipped push, look-back
 
 **Team member**:
 A member of the GitHub team allowed to make review requests (by default `@cipherstash/developers`); nobody else can cause a review.

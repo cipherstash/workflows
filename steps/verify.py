@@ -2,20 +2,27 @@
 comment command, that the comment got the review workflow's 👀 reaction, then waits for the stub's reply on the pull
 request.
 
-Passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the marker
-`integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`), which the
-review request includes and the stub echoes back. For a comment command, the comment that started the run (COMMENT_ID)
-must also have an `eyes` reaction by REACTION_AUTHOR within REACTION_WAIT_SECONDS. Fails with one error annotation that
-says what went wrong: no account to expect, the review workflow decided not to request a review (naming the skip
-reason), the request was not of the kind the event makes, the request was not sent, the decision is not for the comment
-that started the run, no 👀 reaction came in time, or no reply came within WAIT_SECONDS (saying how many comments were
-read and how many carried the marker and this attempt's link but came from another author).
+A push that the review workflow's settle wait skipped (superseded by a newer push, or its pull request made a draft or
+closed during the wait) passes with a notice and no reply to wait for. The skip passes only when the settle job's own
+decision (SETTLE_DECISION) is that skip, so the same skip from the decide job fails, and only when the pull request
+(PULL_REQUEST_NUMBER), read once, is in the state the skip names: its head is no longer the commit after the push
+(PUSHED_COMMIT), it is a draft, or it is not open. So a settle wait that skips every push fails.
 
-Inputs, all environment variables: DECISION and SENT (the review workflow's outputs), EVENT_NAME and EVENT_ACTION (the
-event that started the run), COMMENT_ID (the id of the comment that started a comment command's run), REPLY_AUTHOR (the
-login the stub routine posts as), REACTION_AUTHOR (the login the review workflow's react job reacts as), GITHUB_TOKEN
-(the job's token, which only reads comments and reactions) and the runner's GITHUB_API_URL, GITHUB_REPOSITORY,
-GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
+Otherwise passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the
+marker `integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`),
+which the review request includes and the stub echoes back. For a comment command, the comment that started the run
+(COMMENT_ID) must also have an `eyes` reaction by REACTION_AUTHOR within REACTION_WAIT_SECONDS. Fails with one error
+annotation that says what went wrong: no account to expect, the review workflow decided not to request a review
+(naming the skip reason), the request was not of the kind the event makes, the request was not sent, the decision is
+not for the comment that started the run, no 👀 reaction came in time, or no reply came within WAIT_SECONDS (saying
+how many comments were read and how many carried the marker and this attempt's link but came from another author).
+
+Inputs, all environment variables: DECISION, SETTLE_DECISION and SENT (the review workflow's outputs), EVENT_NAME and
+EVENT_ACTION (the event that started the run), PULL_REQUEST_NUMBER and PUSHED_COMMIT (a push's pull request and the
+commit after the push), COMMENT_ID (the id of the comment that started a comment command's run),
+REPLY_AUTHOR (the login the stub routine posts as), REACTION_AUTHOR (the login the review workflow's react job reacts
+as), GITHUB_TOKEN (the job's token, which only reads comments and reactions) and the runner's GITHUB_API_URL,
+GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
 Python's standard library only (3.10 features); tests/test_verify.py runs this file.
 """
 
@@ -56,14 +63,29 @@ KINDS = {
     ("pull_request", "reopened"): "ready",
     ("pull_request", "ready_for_review"): "ready",
     ("pull_request", "review_requested"): "requested-reviewer",
+    ("pull_request", "synchronize"): "push",
     ("issue_comment", "created"): "comment-command",
 }
 # HTTP statuses that reading the comments again cannot fix: the token or the pull request is wrong.
 REFUSED = (401, 403, 404)
+# The skips the settle wait makes of a push: a newer push superseded it, or the pull request was made a draft or closed
+# during the wait. They are the review workflow working as designed, and pass, but only when the settle job made them:
+# the decide job also skips a draft or closed pull request, and for a push the self-test tests, that is a fault.
+SETTLED = ("superseded", "draft", "closed")
+# What happens next after each settle skip, for the notice.
+NOT_REVIEWED = {
+    "superseded": "a newer push came, whose run is tested unless its own request is skipped too",
+    "draft": "the pull request was made a draft, and is reviewed again when it is marked ready",
+    "closed": "the pull request was closed",
+}
 
 
 class Failed(Exception):
     """The self-test failed; the message says why."""
+
+
+class NotReviewed(Exception):
+    """The settle wait skipped the push, by design, so there is no reply to wait for; the message names the reason."""
 
 
 class Unread(Exception):
@@ -116,20 +138,30 @@ def reaction_author() -> str:
     return login
 
 
-def requested_pull_request(decision: str, sent: str, name: str, action: str) -> tuple[int, dict[str, Any]]:
+def parsed(text: str) -> Any:
+    """The JSON value of text, or None if it is not JSON."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def requested_pull_request(
+    decision: str, sent: str, name: str, action: str, settle_decision: str
+) -> tuple[int, dict[str, Any]]:
     """The number of the pull request a review was requested for, and the decision, or Failed if none was, or it was
-    not the kind of request the event makes."""
+    not the kind of request the event makes. NotReviewed if the settle job skipped the push by design: the settle
+    job's own decision, settle_decision, must be the same skip."""
     expected = KINDS.get((name, action))
     if expected is None:
         raise Failed(f"The self-test does not test a {name or '(missing)'} event with the action {action!r}")
-    try:
-        value: Any = json.loads(decision)
-    except ValueError:
-        value = None
+    value = parsed(decision)
     if not isinstance(value, dict) or value.get("decision") not in ("fire", "skip"):
         raise Failed("The review workflow gave no decision to request a review: see its decide job")
     if value["decision"] == "skip":
         reason = value.get("reason")
+        if expected == "push" and reason in SETTLED and parsed(settle_decision) == value:
+            raise NotReviewed(str(reason))
         raise Failed(f"The review workflow decided not to request a review ({reason}): see its decide job")
     kind = value.get("kind")
     if kind != expected:
@@ -190,6 +222,43 @@ def listing_page(token: str, path: str, what: str, noun: str) -> list[Any]:
     if not isinstance(items, list):
         raise Unread(f"GitHub's answer was not a page of {noun}")
     return items
+
+
+def settled_state(token: str, reason: str) -> None:
+    """Failed unless the pull request is in the state the settle skip reason names. Read once: the skip was made after
+    the same read by the settle job, and a pull request does not leave these states by itself."""
+    number = os.environ.get("PULL_REQUEST_NUMBER", "")
+    pushed = os.environ.get("PUSHED_COMMIT", "")
+    if not re.fullmatch(r"[1-9][0-9]*", number):
+        raise Failed("PULL_REQUEST_NUMBER is not a pull request number, so the settle skip cannot be checked")
+    if not re.fullmatch(r"[0-9a-f]{40}", pushed):
+        raise Failed("PUSHED_COMMIT is not a commit id, so the settle skip cannot be checked")
+    what = f"pull request #{number}"
+    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
+    request = urllib.request.Request(  # noqa: S310
+        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{number}",
+        headers=github_headers(token),
+    )
+    try:
+        status, body = send(request, read_ok_bytes=MAX_BODY_BYTES + 1)
+    except Unreachable as failure:
+        raise Failed(f"Could not reach GitHub to read {what} ({failure.kind}), to check the settle skip") from None
+    if status != 200:
+        raise Failed(f"GitHub answered HTTP {status} when asked for {what}, to check the settle skip")
+    pull = parsed(body.decode("utf-8", "replace")) if len(body) <= MAX_BODY_BYTES else None
+    head = pull.get("head") if isinstance(pull, dict) else None
+    if not isinstance(pull, dict) or not isinstance(head, dict):
+        raise Failed(f"GitHub's answer for {what} was not a pull request, so the settle skip cannot be checked")
+    holds = {
+        "superseded": head.get("sha") != pushed,
+        "draft": pull.get("draft") is True,
+        "closed": pull.get("state") != "open",
+    }
+    if not holds.get(reason, False):
+        raise Failed(
+            f"The settle wait skipped the push as {reason}, but {what} is not in that state "
+            f"(state {pull.get('state')!r}, draft {pull.get('draft')!r}, head {head.get('sha')!r}): see its settle job"
+        )
 
 
 def comments_page(token: str, number: int, page: int) -> list[Any]:
@@ -366,17 +435,27 @@ def report(reply: dict[str, Any]) -> None:
 try:
     author = reply_author()
     url = run_url()
+    token = os.environ.get("GITHUB_TOKEN", "")
     number, decision = requested_pull_request(
         os.environ.get("DECISION", ""),
         os.environ.get("SENT", ""),
         os.environ.get("EVENT_NAME", ""),
         os.environ.get("EVENT_ACTION", ""),
+        os.environ.get("SETTLE_DECISION", ""),
     )
-    token = os.environ.get("GITHUB_TOKEN", "")
     if decision.get("kind") == "comment-command":
         comment = triggering_comment(decision)
         report_reaction(wait_for_reaction(token, comment, reaction_author()), comment)
     report(wait_for_reply(token, number, url, author))
+except NotReviewed as skipped:
+    try:
+        settled_state(os.environ.get("GITHUB_TOKEN", ""), str(skipped))
+    except Failed as failure:
+        error(str(failure))
+        sys.exit(1)
+    text = f"The settle wait skipped the push ({skipped}), so it was not reviewed: {NOT_REVIEWED[str(skipped)]}"
+    print(f"::notice title=Push not reviewed::{escaped(text)}", flush=True)
+    write_summary(f"Self-test: passed. The push was not reviewed ({skipped}): the settle wait skipped it, by design.\n")
 except Failed as failure:
     error(str(failure))
     sys.exit(1)

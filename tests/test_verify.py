@@ -180,8 +180,15 @@ class GivenEachKindOfRequest(VerifyTest):
         )
         self.assert_passed(result)
 
+    def test_a_push_request_for_a_synchronize_event_passes(self):
+        reply = f"integration-test: received push request from {RUN_URL}"
+        result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION="synchronize", DECISION=fire_decision("push"))
+        self.assert_passed(result)
+
     def test_a_request_of_another_kind_than_the_event_makes_fails_without_reading_comments(self):
         for action, kind, expected in (
+            ("synchronize", "ready", "push"),
+            ("opened", "push", "ready"),
             ("review_requested", "ready", "requested-reviewer"),
             ("review_requested", "comment-command", "requested-reviewer"),
             ("ready_for_review", "requested-reviewer", "ready"),
@@ -196,7 +203,7 @@ class GivenEachKindOfRequest(VerifyTest):
     def test_an_event_the_self_test_does_not_run_on_fails_without_reading_comments(self):
         for name, action in (
             ("pull_request", ""),
-            ("pull_request", "synchronize"),
+            ("pull_request", "edited"),
             ("pull_request", "review_request_removed"),
             ("pull_request", "created"),
             ("issue_comment", "edited"),
@@ -624,6 +631,103 @@ class GivenNoReviewWasRequested(VerifyTest):
                 result = self.verify(DECISION=json.dumps(value))
                 self.assert_failed(result, "no pull request number")
                 self.assertEqual(self.stub.requests, [])
+
+
+PULL_PATH = "/repos/cipherstash/example/pulls/42"
+PUSHED = "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"
+NEWER = "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f"
+# The pull request as each settle skip leaves it: a newer head, a draft, or closed.
+SETTLED_STATE = {
+    "superseded": {"state": "open", "draft": False, "head": {"sha": NEWER}},
+    "draft": {"state": "open", "draft": True, "head": {"sha": PUSHED}},
+    "closed": {"state": "closed", "draft": False, "head": {"sha": PUSHED}},
+}
+
+
+class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
+    """A push whose request a newer push superseded during the settle wait, or whose pull request was made a draft or
+    closed then, is not reviewed, by design. The final decision alone cannot say which job skipped the push, so the
+    step also reads the settle job's own decision (SETTLE_DECISION), and passes only a skip the settle job made. It
+    then reads the pull request and passes only when it is in the state the skip names, so a settle wait that skips
+    every push fails."""
+
+    def settled(self, reason, pull, **overrides):
+        skip = json.dumps({"decision": "skip", "reason": reason})
+        env = {
+            "EVENT_ACTION": "synchronize",
+            "SENT": "",
+            "DECISION": skip,
+            "SETTLE_DECISION": skip,
+            "PULL_REQUEST_NUMBER": "42",
+            "PUSHED_COMMIT": PUSHED,
+            **overrides,
+        }
+        return self.verify(routes={PULL_PATH: (200, json.dumps(pull))}, **env)
+
+    def test_a_skip_passes_when_the_pull_request_is_in_the_state_it_names(self):
+        for reason, pull in SETTLED_STATE.items():
+            with self.subTest(reason=reason):
+                result = self.settled(reason, pull)
+                self.assert_passed(result)
+                self.assertEqual([path for _, path, _ in self.stub.requests], [PULL_PATH])
+                self.assertIn(f"Self-test: passed. The push was not reviewed ({reason})", result.summary)
+                notice = f"::notice title=Push not reviewed::The settle wait skipped the push ({reason})"
+                self.assertIn(notice, result.stdout)
+
+    def test_a_skip_fails_when_the_pull_request_is_not_in_the_state_it_names(self):
+        unchanged = {"state": "open", "draft": False, "head": {"sha": PUSHED}}
+        for reason in SETTLED_STATE:
+            with self.subTest(reason=reason):
+                result = self.settled(reason, unchanged)
+                self.assert_failed(result, f"skipped the push as {reason}")
+
+    def test_a_skip_fails_when_the_pull_request_cannot_be_read(self):
+        for reason in SETTLED_STATE:
+            with self.subTest(reason=reason):
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(
+                    EVENT_ACTION="synchronize", SENT="", DECISION=skip, SETTLE_DECISION=skip,
+                    PULL_REQUEST_NUMBER="42", PUSHED_COMMIT=PUSHED,
+                )
+                self.assert_failed(result, "when asked for pull request #42")
+
+    def test_a_skip_fails_without_the_pushed_commit_or_the_pull_request_number(self):
+        for name, value in (("PUSHED_COMMIT", ""), ("PULL_REQUEST_NUMBER", ""), ("PULL_REQUEST_NUMBER", "42/../1")):
+            with self.subTest(name=name, value=value):
+                result = self.settled("superseded", SETTLED_STATE["superseded"], **{name: value})
+                self.assert_failed(result, name)
+
+    def test_a_draft_closed_or_superseded_skip_that_the_settle_job_did_not_make_fails(self):
+        # The decide job's skip: the settle job did not run, so its output is empty. Or the settle job's decision is
+        # not the final one. Either is a fault in the request decision or the review workflow, not the settle wait.
+        for reason in ("superseded", "draft", "closed"):
+            for settled in ("", "not json", json.dumps({"decision": "skip", "reason": "settle-check-failed"})):
+                with self.subTest(reason=reason, settled=settled):
+                    skip = json.dumps({"decision": "skip", "reason": reason})
+                    result = self.verify(EVENT_ACTION="synchronize", DECISION=skip, SETTLE_DECISION=settled)
+                    self.assert_failed(result, f"decided not to request a review ({reason})")
+                    self.assertEqual(self.stub.requests, [])
+
+    def test_a_draft_or_closed_skip_with_no_settle_decision_given_fails(self):
+        for reason in ("draft", "closed"):
+            with self.subTest(reason=reason):
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(EVENT_ACTION="synchronize", DECISION=skip)
+                self.assert_failed(result, f"decided not to request a review ({reason})")
+
+    def test_any_other_skip_of_a_push_still_fails(self):
+        for reason in ("settle-check-failed", "not-a-team-member", "bot", "decision-failed"):
+            with self.subTest(reason=reason):
+                skip = json.dumps({"decision": "skip", "reason": reason})
+                result = self.verify(EVENT_ACTION="synchronize", DECISION=skip)
+                self.assert_failed(result, f"decided not to request a review ({reason})")
+
+    def test_a_superseded_skip_of_any_other_event_still_fails(self):
+        for action in ("opened", "ready_for_review", "review_requested"):
+            with self.subTest(action=action):
+                skip = json.dumps({"decision": "skip", "reason": "superseded"})
+                result = self.verify(EVENT_ACTION=action, DECISION=skip)
+                self.assert_failed(result, "decided not to request a review (superseded)")
 
 
 class GivenTheRunIsNotKnown(VerifyTest):

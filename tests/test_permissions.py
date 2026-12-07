@@ -12,6 +12,8 @@ from harness import EXAMPLE, SELF_TEST, WORKFLOW, _yq
 # Adding a reaction to a pull request's conversation comment needs pull-requests: write. With issues: write alone,
 # GitHub answered HTTP 403 on the first live comment command (run 44665882864).
 REACT_PERMISSIONS = ["issues=write", "pull-requests=write"]
+# The settle job reads the pull request after the settle wait, and nothing else.
+SETTLE_PERMISSIONS = ["pull-requests=read"]
 
 
 def permissions(path: str, workflow: pathlib.Path) -> list[str]:
@@ -23,13 +25,20 @@ class PermissionsTest(unittest.TestCase):
     def test_the_react_job_can_react_to_a_pull_request_comment(self) -> None:
         self.assertEqual(permissions(".jobs.react", WORKFLOW), REACT_PERMISSIONS)
 
+    def test_the_settle_job_can_only_read_pull_requests(self) -> None:
+        self.assertEqual(permissions(".jobs.settle", WORKFLOW), SETTLE_PERMISSIONS)
+
     def test_the_other_jobs_hold_no_permissions(self) -> None:
         jobs = _yq(".jobs | keys | .[]").split()
         for job in jobs:
-            if job == "react":
+            if job in ("react", "settle"):
                 continue
             with self.subTest(job=job):
                 self.assertEqual(_yq(f".jobs.{job}.permissions | length").strip(), "0")
+
+    def test_what_the_react_job_holds_covers_what_the_settle_job_holds(self) -> None:
+        # So a caller needs no new permission for the settle job: write includes read.
+        self.assertIn("pull-requests=write", REACT_PERMISSIONS)
 
     def test_the_example_caller_grants_what_the_react_job_holds(self) -> None:
         self.assertEqual(permissions(".jobs.review", EXAMPLE), REACT_PERMISSIONS)

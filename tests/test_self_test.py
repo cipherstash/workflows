@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from harness import ROOT, SELF_TEST, _yq, file_steps, step_field, step_file_path, step_shells
+from harness import ROOT, SELF_TEST, Expression, _yq, file_steps, step_field, step_file_path, step_shells
 
 REPOSITORY = "cipherstash/workflows"
 DECISION_FILE = ROOT / "request-decision" / "decision.jq"
@@ -17,161 +17,16 @@ def value(query):
     return _yq(query, SELF_TEST).strip()
 
 
-class Expression:
-    """Evaluates a job's `if:` condition as GitHub does, for the little of GitHub's expression language the self-test
-    uses: `github.` context paths with `*` object filters, string literals, true, false, ==, !=, !, && and || with
-    parentheses, and the functions startsWith, contains, fromJSON and format. As in GitHub, a missing property is null,
-    && and || give one of their operands, and == compares strings ignoring case, as startsWith and contains do."""
-
-    TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_.*-]*)(?=\s*(\())?)")
-
-    def __init__(self, text, context):
-        text = text.strip()
-        if text.startswith("${{") and text.endswith("}}"):
-            text = text[3:-2]
-        self.tokens = []
-        position = 0
-        while text[position:].strip():
-            match = self.TOKEN.match(text, position)
-            if match is None:
-                raise ValueError(f"cannot read the expression at {text[position:]!r}")
-            operator, literal, name, call = match.groups()
-            if operator:
-                self.tokens.append(("op", operator))
-            elif literal is not None:
-                self.tokens.append(("value", literal.replace("''", "'")))
-            elif call:
-                self.tokens.append(("function", name))
-            else:
-                self.tokens.append(("value", self.lookup(name, context)))
-            position = match.end()
-        self.position = 0
-
-    @staticmethod
-    def lookup(name, context):
-        if name in ("true", "false", "null"):
-            return {"true": True, "false": False, "null": None}[name]
-        # A `*` filter gives a list of the property that follows from each item, as GitHub's object filters do.
-        found, filtered = context, False
-        for part in name.split("."):
-            if part == "*":
-                items = found if isinstance(found, list) else list(found.values()) if isinstance(found, dict) else []
-                found, filtered = items, True
-            elif filtered:
-                found = [item.get(part) for item in found if isinstance(item, dict)]
-            else:
-                found = found.get(part) if isinstance(found, dict) else None
-        return found
-
-    def peek(self):
-        return self.tokens[self.position] if self.position < len(self.tokens) else (None, None)
-
-    def take(self, operator):
-        if self.peek() == ("op", operator):
-            self.position += 1
-            return True
-        return False
-
-    def evaluate(self):
-        return bool(self.result())
-
-    def result(self):
-        result = self.either()
-        if self.position != len(self.tokens):
-            raise ValueError("the expression has text left over")
-        return result
-
-    def render(self):
-        """The value as GitHub writes it into an `env:` entry: true and false in lower case, null as empty."""
-        result = self.result()
-        if isinstance(result, bool):
-            return "true" if result else "false"
-        return "" if result is None else str(result)
-
-    def either(self):
-        left = self.both()
-        while self.take("||"):
-            right = self.both()
-            left = left or right
-        return left
-
-    def both(self):
-        left = self.comparison()
-        while self.take("&&"):
-            right = self.comparison()
-            left = left and right
-        return left
-
-    def comparison(self):
-        left = self.unary()
-        for operator in ("==", "!="):
-            if self.take(operator):
-                right = self.unary()
-                same = self.same(left, right)
-                return same if operator == "==" else not same
-        return left
-
-    @staticmethod
-    def same(left, right):
-        if isinstance(left, str) and isinstance(right, str):
-            return left.lower() == right.lower()
-        return type(left) is type(right) and left == right
-
-    @staticmethod
-    def text(value):
-        """A value as GitHub casts it to a string: null is empty, true and false are lower case."""
-        if value is None:
-            return ""
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        return str(value)
-
-    @classmethod
-    def call(cls, name, arguments):
-        if name == "startsWith":
-            whole, start = arguments
-            return cls.text(whole).lower().startswith(cls.text(start).lower())
-        if name == "contains":
-            search, item = arguments
-            if isinstance(search, list):
-                return any(cls.same(element, item) for element in search)
-            return cls.text(item).lower() in cls.text(search).lower()
-        if name == "fromJSON":
-            return json.loads(arguments[0])
-        if name == "format":
-            template, *values = arguments
-            for number, item in enumerate(values):
-                template = template.replace(f"{{{number}}}", cls.text(item))
-            return template
-        raise ValueError(f"the function {name!r} is not known")
-
-    def unary(self):
-        if self.take("!"):
-            return not self.unary()
-        if self.take("("):
-            result = self.either()
-            if not self.take(")"):
-                raise ValueError("a parenthesis is not closed")
-            return result
-        kind, token = self.peek()
-        if kind == "function":
-            self.position += 1
-            if not self.take("("):
-                raise ValueError(f"the function {token!r} has no arguments")
-            arguments = [self.either()]
-            while self.take(","):
-                arguments.append(self.either())
-            if not self.take(")"):
-                raise ValueError(f"the call to {token!r} is not closed")
-            return self.call(token, arguments)
-        if kind != "value":
-            raise ValueError(f"expected a value, found {token!r}")
-        self.position += 1
-        return token
-
-
 def event(
-    action="opened", draft=False, fork=False, author_type="User", reviewer=None, team=None, state="open", requested=()
+    action="opened",
+    draft=False,
+    fork=False,
+    author_type="User",
+    reviewer=None,
+    team=None,
+    state="open",
+    sender_type="User",
+    requested=(),
 ):
     """A pull_request event's payload, trimmed to what the jobs' conditions read. `requested` lists the logins already
     in the pull request's Reviewers box."""
@@ -184,6 +39,7 @@ def event(
             "user": {"login": "monalisa", "type": author_type},
             "requested_reviewers": [{"login": login, "type": "User"} for login in requested],
         },
+        "sender": {"login": "some-app[bot]" if sender_type == "Bot" else "monalisa", "type": sender_type},
     }
     if reviewer is not None:
         payload["requested_reviewer"] = {"login": reviewer, "type": "User"}
@@ -310,10 +166,11 @@ def jobs_run(payload):
 
 
 class SelfTestWorkflowTest(unittest.TestCase):
-    def test_it_runs_on_the_ready_requested_reviewer_and_comment_events(self):
+    def test_it_runs_on_the_ready_requested_reviewer_push_and_comment_events(self):
         self.assertEqual(sorted(value(".on | keys | .[]").split()), ["issue_comment", "pull_request"])
         self.assertEqual(
-            value(".on.pull_request.types[]").split(), ["opened", "reopened", "ready_for_review", "review_requested"]
+            value(".on.pull_request.types[]").split(),
+            ["opened", "reopened", "ready_for_review", "review_requested", "synchronize"],
         )
         # A new comment only: an edited comment is never a comment command.
         self.assertEqual(value(".on.issue_comment.types[]").split(), ["created"])
@@ -329,6 +186,10 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(
             value(".jobs.review.secrets.CLAUDE_ROUTINE_TOKEN"), "${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}"
         )
+
+    def test_it_passes_a_short_settle_wait(self):
+        # A minute, so a run for a push stays quick, and two pushes within it still test the superseded skip.
+        self.assertEqual(value('.jobs.review.with."settle-minutes"'), "1")
 
     def test_it_never_names_the_real_routines_trigger_or_token(self):
         text = SELF_TEST.read_text(encoding="utf-8")
@@ -365,6 +226,24 @@ class SelfTestWorkflowTest(unittest.TestCase):
             for case in ({"draft": True}, {"fork": True}, {"author_type": "Bot"}):
                 with self.subTest(action=action, **case):
                     self.assertEqual(jobs_run(event(action, **case)), {"skipped"})
+
+    def test_a_push_to_a_ready_pull_request_from_this_repository_runs_the_review_job(self):
+        self.assertEqual(jobs_run(event("synchronize")), {"review"})
+
+    def test_a_push_to_a_draft_a_fork_or_a_bots_pull_request_runs_only_the_skipped_job(self):
+        for case in ({"draft": True}, {"fork": True}, {"author_type": "Bot"}, {"draft": True, "fork": True}):
+            with self.subTest(**case):
+                self.assertEqual(jobs_run(event("synchronize", **case)), {"skipped"})
+
+    def test_a_push_by_a_bot_runs_only_the_skipped_job(self):
+        # The review workflow skips a bot's push, so the verify job would fail for it.
+        self.assertEqual(jobs_run(event("synchronize", sender_type="Bot")), {"skipped"})
+
+    def test_a_bot_sender_does_not_skip_a_ready_request(self):
+        # Only a push is skipped for its sender: Ready gates the pull request's author alone.
+        for action in ("opened", "reopened", "ready_for_review"):
+            with self.subTest(action=action):
+                self.assertEqual(jobs_run(event(action, sender_type="Bot")), {"review"})
 
     def test_requesting_the_review_agent_runs_the_review_job_on_drafts_too(self):
         for reviewer in ("cipherstash-agent", "CipherStash-Agent"):
@@ -477,6 +356,21 @@ class SelfTestWorkflowTest(unittest.TestCase):
                 self.assertIn("requesting a review from cipherstash-agent, runs the test", notice)
                 self.assertIn("Self-test: skipped (the pull request is a draft", summary)
 
+    def test_the_skipped_job_says_a_push_to_a_draft_is_why(self):
+        notice, summary = skipped_job_says(event("synchronize", draft=True))
+        self.assertIn("::notice title=Self-test skipped::Not tested: the push is to a draft", notice)
+        self.assertIn("pushes to a draft are never reviewed", notice)
+        self.assertIn("Self-test: skipped (the push is to a draft", summary)
+
+    def test_the_skipped_job_says_a_bots_push_is_why(self):
+        notice, summary = skipped_job_says(event("synchronize", sender_type="Bot"))
+        self.assertIn("::notice title=Self-test skipped::Not tested: the push was made by a bot", notice)
+        self.assertIn("Self-test: skipped (the push was made by a bot", summary)
+
+    def test_the_skipped_job_names_a_push_to_a_draft_before_a_fork_or_a_bot(self):
+        notice, _ = skipped_job_says(event("synchronize", draft=True, fork=True, sender_type="Bot"))
+        self.assertIn("the push is to a draft", notice)
+
     def test_the_skipped_job_does_not_call_a_requested_draft_a_draft(self):
         # A review requested on a draft is tested, so a draft never explains a skip for it: its fork or bot does.
         notice, _ = skipped_job_says(event("review_requested", draft=True, fork=True, reviewer="cipherstash-agent"))
@@ -511,7 +405,7 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(value(".jobs.verify.if"), "${{ !cancelled() && needs.review.result != 'skipped' }}")
         self.assertEqual(
             value('.jobs.verify.permissions | to_entries | map(.key + "=" + .value) | .[]').split(),
-            ["issues=read"],
+            ["issues=read", "pull-requests=read"],
         )
 
     def test_the_verify_job_is_told_which_event_started_the_run(self):
@@ -535,6 +429,11 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(
             value(".jobs.verify.steps[] | select(.id == \"verify\") | .env.SENT"), "${{ needs.review.outputs.sent }}"
         )
+        # The settle job's own decision, so a push's draft or closed skip passes only when the settle wait made it.
+        self.assertEqual(
+            value(".jobs.verify.steps[] | select(.id == \"verify\") | .env.SETTLE_DECISION"),
+            "${{ needs.review.outputs.settle-decision }}",
+        )
 
     def test_the_verify_step_accepts_a_reply_only_from_the_stub_routines_account(self):
         self.assertEqual(
@@ -547,8 +446,19 @@ class SelfTestWorkflowTest(unittest.TestCase):
 
     def test_the_review_workflow_gives_its_decision_and_whether_it_sent_the_request(self):
         outputs = '.on.workflow_call.outputs'
-        self.assertEqual(_yq(f"{outputs}.decision.value").strip(), "${{ jobs.decide.outputs.decision }}")
+        # The final decision: the settle job's for a Push request, which is skipped for every other kind. A settle job
+        # that ran but left no output, such as one whose runner was lost, gives the settle-check-failed skip, never the
+        # decide job's fire.
+        self.assertEqual(
+            _yq(f"{outputs}.decision.value").strip(),
+            "${{ fromJSON(jobs.decide.outputs.decision || '{}').decision == 'fire'"
+            " && fromJSON(jobs.decide.outputs.decision || '{}').kind == 'push'"
+            " && (jobs.settle.outputs.decision || '{\"decision\":\"skip\",\"reason\":\"settle-check-failed\"}')"
+            " || jobs.decide.outputs.decision }}",
+        )
         self.assertEqual(_yq(f"{outputs}.sent.value").strip(), "${{ jobs.fire.outputs.sent }}")
+        # The settle job's decision alone, empty when it did not run, so a caller can tell which job made a skip.
+        self.assertEqual(_yq(f'{outputs}."settle-decision".value').strip(), "${{ jobs.settle.outputs.decision }}")
 
     def test_the_only_step_file_is_the_verify_step_and_it_is_checked_out(self):
         self.assertEqual(set(file_steps(SELF_TEST)), {("verify", "verify")})
