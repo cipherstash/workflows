@@ -217,8 +217,10 @@ Every kind of review request works as for an organisation's repository, with the
 - **Ready** reviews a pull request whose author is the owner. A pull request opened by the review agent is still reviewed, and drafts, bots' pull requests and forks are still skipped.
 - **Comment command**: the owner's comment whose first line starts with the default `@cipherstash-agent review`.
 - **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped.
+- **Push**, when the caller lists `synchronize` (see [Turning on Push reviews](#turning-on-push-reviews)): commits pushed to a pull request whose author is the owner, or the review agent. Drafts, closed pull requests, forks, and bots' pull requests and pushes are still skipped.
 
 A request from anyone else, a contributor or a collaborator included, is skipped as `not-the-repository-owner`.
+A repository owned by an organisation authorizes nobody with owner authorization: every request that reaches the check is skipped as `owner-authorization-on-a-non-user-repository`, and the run shows an error.
 
 This minimal caller goes in `.github/workflows/claude-review.yml`.
 Owner authorization is new since v1.0.0, so pin the first release that has it, by its full commit SHA, in place of `<commit>`; v1.0.0 does not accept the `authorization` input, and GitHub refuses to start a caller that passes an input the workflow does not have.
@@ -260,7 +262,7 @@ As for any caller, the comment command works only once this file is on the defau
 | Input | Required | Default | What it is |
 | --- | --- | --- | --- |
 | `routine-trigger-id` | yes | | The routine's trigger id (`trig_…`). |
-| `authorization` | no | `team` | Who may request a review. `team`: members of the `team` input's team, checked with the membership GitHub App. `owner`: only the repository's owner, for a repository owned by a user account, with no App and no lookup (see [Adding it to a personal repository](#adding-it-to-a-personal-repository)). Any other value, an empty string included, lets nobody request a review: every request that reaches the check is skipped as `unknown-authorization`. |
+| `authorization` | no | `team` | Who may request a review. `team`: members of the `team` input's team, checked with the membership GitHub App. `owner`: only the repository's owner, for a repository owned by a user account, with no App and no lookup (see [Adding it to a personal repository](#adding-it-to-a-personal-repository)). Any other value, an empty string included, lets nobody request a review: every request that reaches the check is skipped as `unknown-authorization`, and the run shows an error. |
 | `team` | no | `developers` | The slug of the team, in the calling repository's organisation, whose members may request a review. Used only with `team` authorization. |
 | `app-client-id` | for `team` | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. Not used with `owner` authorization. |
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
@@ -378,7 +380,8 @@ Exactly one of:
 | `fork` | The pull request comes from a fork, or from a fork that was deleted. Comment commands are not skipped for this. |
 | `not-a-team-member` | The requester is not an active member of the team. |
 | `not-the-repository-owner` | With `owner` authorization: the requester is not the repository's owner, `repository.owner.login` in the event, matched ignoring case. No membership lookup is made. |
-| `unknown-authorization` | The `authorization` input is neither `team` nor `owner`. No membership lookup is made. |
+| `owner-authorization-on-a-non-user-repository` | With `owner` authorization: the event names a repository owner that is not a user account, such as an organisation, so no one is the owner this setting means. No membership lookup is made. The run shows an error. |
+| `unknown-authorization` | The `authorization` input is neither `team` nor `owner`. No membership lookup is made. The run shows an error. |
 | `membership-lookup-failed` | Team membership could not be checked: GitHub could not be reached within 30 seconds, answered with an error status or a redirect (the lookup does not follow redirects), or gave an answer that is malformed or larger than 64 KiB. The run shows an error. |
 | `decision-failed` | The decision itself could not be checked out or run, or did not finish. The workflow adds this reason itself, not the `jq` program. The run shows an error. |
 

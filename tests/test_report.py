@@ -78,6 +78,26 @@ class GivenAFinishedDecision(ReportTest):
         )
         self.assertEqual(result.summary, "Claude review: skipped (comment-command-invalid)\n")
 
+    def test_owner_authorization_on_a_non_user_repository_is_passed_on_with_an_error(self):
+        skip = {"decision": "skip", "reason": "owner-authorization-on-a-non-user-repository"}
+        result = self.report(first=compact(skip))
+        self.assertEqual(self.decision(result), skip)
+        self.assertEqual(
+            result.errors(),
+            ["Owner authorization is set on a repository not owned by a user account, so no one can request a review"],
+        )
+        self.assertEqual(result.summary, "Claude review: skipped (owner-authorization-on-a-non-user-repository)\n")
+
+    def test_an_unknown_authorization_is_passed_on_with_an_error(self):
+        skip = {"decision": "skip", "reason": "unknown-authorization"}
+        result = self.report(first=compact(skip))
+        self.assertEqual(self.decision(result), skip)
+        self.assertEqual(
+            result.errors(),
+            ['The authorization input is neither "team" nor "owner", so no one can request a review'],
+        )
+        self.assertEqual(result.summary, "Claude review: skipped (unknown-authorization)\n")
+
     def test_a_decision_written_over_several_lines_is_passed_on_whole(self):
         result = self.report(first=json.dumps(FIRE, indent=2))
         self.assertEqual(self.decision(result), FIRE)

@@ -26,12 +26,17 @@ def skip($reason): {decision: "skip", reason: $reason};
 def same_login($a; $b): ($a // "" | ascii_downcase) as $l | $l != "" and $l == ($b // "" | ascii_downcase);
 
 # Authorizes the requester. With owner authorization, for a repository owned by a user account, only the repository's
-# owner, as the event names it, may request a review, and no membership is looked up or read. With team authorization,
-# the default when the input has none, it fires for a team member, or asks for a lookup when membership is not known
-# yet.
+# owner, as the event names it, may request a review, and no membership is looked up or read. A repository the event
+# says is owned by anything else, such as an organisation, authorizes nobody, with a reason that names the setting
+# rather than the person. With team authorization, the default when the input has none, it fires for a team member, or
+# asks for a lookup when membership is not known yet.
 def gate($requester; $fire):
   if .authorization == "owner" then
-    if same_login($requester; .event.repository.owner.login) then $fire else skip("not-the-repository-owner") end
+    .event.repository.owner.type as $owner_type
+    | if $owner_type != null and $owner_type != "User" then skip("owner-authorization-on-a-non-user-repository")
+      elif same_login($requester; .event.repository.owner.login) then $fire
+      else skip("not-the-repository-owner")
+      end
   # Anything else, an empty string included, authorizes nobody: a mistyped mode never falls back to either.
   elif .authorization != null and .authorization != "team" then skip("unknown-authorization")
   elif .membership == null then {decision: "lookup", requester: $requester}
@@ -44,10 +49,9 @@ def gate($requester; $fire):
 def is_review_agent($login): same_login($login; .review_agent);
 
 # Gates a person: the comment's author or the review request's sender, who must be a team member (or, with owner
-# authorization, the repository's owner). A payload with no
-# person is not one this decision can act on. Bots and the review agent are skipped before any lookup, so automation
-# cannot start a review, and a review that mentions the agent cannot start another. The ready path does not use this:
-# it fires for the review agent without a lookup.
+# authorization, the repository's owner). A payload with no person is not one this decision can act on. Bots and the
+# review agent are skipped before any lookup, so automation cannot start a review, and a review that mentions the agent
+# cannot start another. The ready path does not use this: it fires for the review agent without a lookup.
 def gate_person($p; $fire):
   if $p == null then skip("not-a-review-request")
   elif $p.type == "Bot" then skip("bot")
@@ -79,7 +83,8 @@ def request($kind; $requester; $number; $url):
   | if $run_url != null then .text += "\n\nSent by workflow run: \($run_url)" else . end;
 
 # Gates a pull request's author, for Ready and Push: a pull request the review agent opened fires without a lookup,
-# because the agent opens most pull requests and they need review too; anyone else's needs a team member lookup.
+# because the agent opens most pull requests and they need review too; anyone else's goes through gate, so it needs a
+# team member (or, with owner authorization, the repository's owner).
 def gate_author($pr; $fire):
   if is_review_agent($pr.user.login) then $fire else gate($pr.user.login; $fire) end;
 

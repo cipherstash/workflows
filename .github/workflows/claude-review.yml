@@ -1,10 +1,10 @@
 # Asks Claude for a code review of a pull request: decides whether the calling event is a review request from a team
-# member and, if it is, fires the Claude code-review routine trigger for that pull request.
+# member (or, with owner authorization, the repository's owner) and, if it is, fires the Claude code-review routine
+# trigger for that pull request.
 #
 # Authorization: with `authorization: team`, the default, a requester must be a member of the `team` input's team,
 # looked up with the membership GitHub App. With `authorization: owner`, for a repository owned by a user account, a
-# requester must be the repository's owner, as the event names it: no App is needed and no lookup is made. Below,
-# "team member" means whichever of these the caller chose.
+# requester must be the repository's owner, as the event names it: no App is needed and no lookup is made.
 #
 # Called from a short caller workflow in each repository (see examples/claude-review.yml). A reusable workflow runs in
 # the calling repository, so the decide job checks out the request decision, request-decision/decision.jq, and the
@@ -13,7 +13,8 @@
 # files the same way and runs the routine call from steps/fire.py, and the react job checks them out too and runs the
 # 👀 reaction from steps/react.py.
 #
-# Kinds of review request:
+# Kinds of review request, as with team authorization; with owner authorization, the repository's owner takes the
+# place of a team member, and no membership lookup is made:
 #   Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. Drafts, bots' pull requests,
 #     forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request
 #     opened by the review agent is reviewed without a membership lookup.
