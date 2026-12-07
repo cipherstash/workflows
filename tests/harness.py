@@ -432,15 +432,16 @@ class StubServer:
 
 class Expression:
     """Evaluates a job's `if:` condition, or another expression, as GitHub does, for the little of GitHub's expression
-    language the workflows use: context paths such as `github.` and `needs.`, string literals, true, false, ==, !=, !,
-    && and || with parentheses, the functions startsWith, fromJSON and format, and the status function cancelled(),
-    which is true when the context's "cancelled" is. As in GitHub, a missing property is null, && and || give one of
-    their operands, == compares strings ignoring case, as startsWith does, and fromJSON of text that is not JSON is an
+    language the workflows use: context paths such as `github.` and `needs.`, with `*` object filters, string literals,
+    true, false, ==, !=, !, && and || with parentheses, the functions startsWith, contains, fromJSON and format, and the
+    status function cancelled(), which is true when the context's "cancelled" is. As in GitHub, a missing property is
+    null, && and || give one of their operands, == compares strings ignoring case, as startsWith and contains do, and
+    fromJSON of text that is not JSON is an
     error. Both sides of && and || are always evaluated, so an expression that needs GitHub to stop early to avoid an
     error fails here."""
 
     TOKEN = re.compile(
-        r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_.-]*)(?=\s*(\())?"
+        r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_.*-]*)(?=\s*(\())?"
         r"|\.([A-Za-z_][A-Za-z0-9_.-]*))"
     )
 
@@ -474,9 +475,16 @@ class Expression:
     def lookup(name, context):
         if name in ("true", "false", "null"):
             return {"true": True, "false": False, "null": None}[name]
-        found = context
+        # A `*` filter gives a list of the property that follows from each item, as GitHub's object filters do.
+        found, filtered = context, False
         for part in name.split("."):
-            found = found.get(part) if isinstance(found, dict) else None
+            if part == "*":
+                items = found if isinstance(found, list) else list(found.values()) if isinstance(found, dict) else []
+                found, filtered = items, True
+            elif filtered:
+                found = [item.get(part) for item in found if isinstance(item, dict)]
+            else:
+                found = found.get(part) if isinstance(found, dict) else None
         return found
 
     def peek(self):
@@ -547,6 +555,11 @@ class Expression:
         if name == "startsWith":
             whole, start = arguments
             return cls.text(whole).lower().startswith(cls.text(start).lower())
+        if name == "contains":
+            search, item = arguments
+            if isinstance(search, list):
+                return any(cls.same(element, item) for element in search)
+            return cls.text(item).lower() in cls.text(search).lower()
         if name == "fromJSON":
             return json.loads(arguments[0])
         if name == "format":
