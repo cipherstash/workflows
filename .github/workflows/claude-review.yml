@@ -12,8 +12,8 @@
 #   Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. Drafts, bots' pull requests,
 #     forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request
 #     opened by the review agent is reviewed without a membership lookup.
-#   Comment command: a team member's new pull request comment whose first line is `@<review agent> review`, on drafts
-#     and forks too. The rest of the comment is passed on as instructions, and the comment gets a 👀 reaction once the
+#   Comment command: a team member's new pull request comment whose first line starts with the `comment-command` input,
+#     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is passed on as instructions, and the comment gets a 👀 reaction once the
 #     request is sent. Comments by bots and by the review agent are skipped without a lookup, and so are commands on
 #     closed or merged pull requests.
 #   Requested reviewer: a team member requests a review from the review agent in a pull request's Reviewers box, on
@@ -54,6 +54,10 @@ on:
         description: How many minutes a Push request waits for pushes to settle before it is sent, a whole number from 0 (no wait) to 30. A newer push in that time skips it as superseded. On a private repository, each push to a ready pull request holds a runner for the wait.
         type: number
         default: 5
+      comment-command:
+        description: The text a comment's first line starts with to make a comment command, such as `@project-helper inspect`, matched as literal text ignoring case and followed by whitespace or the end of the line. Empty (the default) keeps `@<review-agent> review`. It does not change the review agent.
+        type: string
+        default: ""
     secrets:
       CLAUDE_ROUTINE_TOKEN:
         description: The code-review routine's bearer token.
@@ -121,6 +125,7 @@ jobs:
         continue-on-error: true
         env:
           REVIEW_AGENT: ${{ inputs.review-agent }}
+          COMMENT_COMMAND: ${{ inputs.comment-command }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The request decision's jq program, from this repository's checkout.
           REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
@@ -139,9 +144,10 @@ jobs:
           jq --null-input --compact-output \
             --arg event_name "$GITHUB_EVENT_NAME" \
             --arg review_agent "$REVIEW_AGENT" \
+            --arg comment_command "${COMMENT_COMMAND:-}" \
             --arg run_url "$run_url" \
             --slurpfile event "$GITHUB_EVENT_PATH" \
-            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, membership: null, run_url: $run_url}' >"$request"
+            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, membership: null, run_url: $run_url}' >"$request"
           # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
           output() {
             local delimiter

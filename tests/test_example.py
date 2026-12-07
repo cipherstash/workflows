@@ -2,8 +2,8 @@
 
 import unittest
 
-from harness import EXAMPLE, _yq
-from test_self_test import COMMANDS, NOT_COMMANDS, Expression, comment_event, context_of, decision_for, event
+from harness import EXAMPLE, Expression, _yq
+from test_self_test import COMMANDS, NOT_COMMANDS, comment_event, context_of, decision_for, event
 
 
 def runs(payload):
@@ -17,15 +17,23 @@ class ExampleCallerTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertTrue(runs(comment_event(body)))
 
-    def test_a_comment_that_only_mentions_the_review_agent_later_starts_no_job(self):
-        for body in (
-            "thanks @cipherstash-agent",
-            "Please do this.\n@cipherstash-agent review",
-            "> @cipherstash-agent review",
-        ):
+    def test_a_configured_comment_command_starts_the_job(self):
+        for body in ("@project-helper inspect Focus on retries", "@project-helper inspect"):
             with self.subTest(body=body):
-                self.assertEqual(decision_for(comment_event(body)), {"decision": "skip", "reason": "not-a-command"})
-                self.assertFalse(runs(comment_event(body)))
+                self.assertTrue(runs(comment_event(body)))
+
+    def test_every_pull_request_comment_starts_the_job_whatever_it_says(self):
+        # The shared workflow decides what is a comment command, and who may make one.
+        for body in (*NOT_COMMANDS, "thanks @cipherstash-agent", "Please do this.\n@cipherstash-agent review", None):
+            with self.subTest(body=body):
+                self.assertTrue(runs(comment_event(body)))
+
+    def test_the_comment_filter_names_no_command_or_account(self):
+        condition = _yq(".jobs.review.if", EXAMPLE)
+        comment_filter = condition.split("&& (github.event.action != 'review_requested'")[0]
+        self.assertIn("github.event.issue.pull_request", comment_filter)
+        self.assertNotIn("@", comment_filter)
+        self.assertNotIn("comment.body", comment_filter)
 
     def test_no_comment_it_drops_is_a_comment_command(self):
         # The filter may let through comments the shared workflow then skips, but must never drop a command.

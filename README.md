@@ -21,6 +21,7 @@ It reviews a pull request only if its author is a team member.
 A pull request opened by the review agent is reviewed without a membership check, because the agent opens most pull requests.
 
 **Comment command**: a team member comments on a pull request, and the comment's first line starts with `@cipherstash-agent review`.
+A repository can choose its own command with the `comment-command` input (see [Choosing the comment command](#choosing-the-comment-command)); the rules below are the same for it.
 
 - The first line must start with the command, with no space before it, so a quoted reply (`> @cipherstash-agent review`), an indented code block or a fenced code block does not count.
 - The mention and `review` are matched ignoring case, and `review` must be followed by a space, a tab or the end of the line. `@cipherstash-agent reviewer`, `@cipherstash-agent-bot review` and `thanks @cipherstash-agent review` are not commands.
@@ -44,6 +45,39 @@ Once the request is sent, the comment gets a 👀 reaction, so the requester kno
 A 👀 means the request was sent. No 👀 usually means it was not: the comment was not a command, its author is not a team member, the pull request is closed, the request failed, or a newer request for the same pull request replaced this one while it was still waiting to send (see `concurrency` below). But a request that was sent can also end without a 👀 if adding the reaction failed, and that looks the same, so check the run to be sure.
 
 Punctuation straight after `review`, as in `@cipherstash-agent review!`, means the comment is not a command, and it is ignored without any message. Put a space or a new line after `review`.
+
+#### Choosing the comment command
+
+The `comment-command` input sets the text that starts a comment command, in place of `@<review-agent> review`.
+For example, this caller's command is `@project-helper inspect`:
+
+```yaml
+jobs:
+  review:
+    # …the example caller's `if:` and permissions, unchanged…
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@<commit> # a release with the comment-command input
+    with:
+      routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
+      comment-command: "@project-helper inspect"
+```
+
+A team member then comments:
+
+```text
+@project-helper inspect Focus on retries
+```
+
+and one review request is sent with the instructions `Focus on retries`. The command alone, `@project-helper inspect`, also works, with no instructions.
+
+- The command is matched as literal text, ignoring case, at the start of the comment's first line. Punctuation and spaces in it are matched as they are, never as a pattern, so `/review?` matches only `/review?`.
+- The command must be followed by a space, a tab or the end of the line. With `@project-helper inspect`, the comments `@project-helper inspection` and `@project-helper inspect!` are not commands.
+- The other rules do not change: a quoted, indented or fenced command, or one after other text such as `Thanks! @project-helper inspect`, is not a command, and anything after the command is the instructions.
+- Leading and trailing whitespace in the input is ignored. Empty, the default, keeps `@<review-agent> review`.
+- Once a command is set, `@<review-agent> review` is no longer a command in that repository.
+- It changes only the command's text. The review agent is still the `review-agent` input: its own comments, and comments by bots, still never request a review, and the commenter must still be a team member.
+
+Use a command that ordinary comments do not start with, because every comment that starts with it asks for a review.
 
 **Requested reviewer**: a team member requests a review from `cipherstash-agent` in a pull request's Reviewers box.
 
@@ -120,15 +154,19 @@ The example listens to `pull_request` (opened, reopened, ready for review and re
 A caller copied before the requested reviewer kind existed needs `review_requested` added to its `pull_request` types.
 Its workflow-level permissions are empty, and its calling job grants only `issues: write` and `pull-requests: write`, which the reaction needs, and `contents: read`, which the `settle` job needs to compare commits: a reusable workflow's jobs can never hold more permissions than the job that calls them.
 Only the reusable workflow's `react` and `settle` jobs use these permissions; its other jobs hold none.
-The calling job also has an `if:` that starts the reusable workflow only for comments on pull requests that start with `@cipherstash-agent`, and for review requests for `cipherstash-agent`, to save starting runners for every other comment and request.
-A comment command must be at the very start of the comment, so a comment that mentions the agent later on starts no run.
+The calling job also has an `if:` that starts the reusable workflow only for comments on pull requests, not plain issues, and for review requests for `cipherstash-agent`.
 The reusable workflow still checks every rule itself.
 
-For comments, the leading mention is the only filter: the `if:` does not look at the commenter's `author_association`.
+For comments, the `if:` names no command and no account: every new pull request comment starts a run, and the reusable workflow decides whether it is a comment command, from its `comment-command` and `review-agent` inputs.
+So changing either input needs no change to the `if:`.
+Most of these runs end quickly as `not-a-command`, with no membership check.
+The `if:` does not look at the commenter's `author_association` either.
 GitHub reports `MEMBER` only for people whose membership of the organisation is public, or when the token can see private members, so a team member whose membership is private shows as `CONTRIBUTOR` or `NONE`, and a filter on the association would skip their comment command without any run or message.
 The reusable workflow's team membership check is the gate that decides who may request a review; a comment from anyone else starts a run that ends without a request (see `not-a-team-member` below).
 For `review_requested` events, the `if:` also lets through only requests for `cipherstash-agent`, so a request for another reviewer does not start the workflow. Other `pull_request` events are not filtered.
-If you set the `review-agent` input, change every `cipherstash-agent` in the `if:` to match: the `@cipherstash-agent` mention and both reviewer checks. Changing only the mention drops every review request for your agent.
+If you set the `review-agent` input, change both `cipherstash-agent` reviewer checks in the `if:` to match: the `review_requested` check and the check that skips a pull request opened with the agent already requested.
+
+A caller copied before this change filters comments on a mention of `@cipherstash-agent`. That filter drops a comment command set with `comment-command` that does not mention the agent, so update the caller's `if:` before setting the input.
 
 #### Turning on Push reviews
 
@@ -179,6 +217,7 @@ The workflow uses it to get a short-lived token and look up whether the requeste
 | `app-client-id` | yes | | The membership GitHub App's client ID, usually `vars.CLAUDE_REVIEW_APP_CLIENT_ID`. |
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
 | `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
+| `comment-command` | no | empty | The text that starts a comment command, such as `@project-helper inspect`. Empty keeps `@<review-agent> review`. See [Choosing the comment command](#choosing-the-comment-command). |
 
 Both secrets, `CLAUDE_ROUTINE_TOKEN` and `CLAUDE_REVIEW_APP_PRIVATE_KEY`, are required and must be passed explicitly, as the example does.
 
@@ -233,6 +272,7 @@ One JSON object:
 | `event_name` | The GitHub event name, such as `pull_request` or `issue_comment`. |
 | `event` | The event payload GitHub delivers. |
 | `review_agent` | The review agent's login. |
+| `comment_command` | Optional. The comment command the caller chose, from the `comment-command` input. Missing, not a string, or blank after trimming means `@<review_agent> review`. |
 | `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. |
 | `run_url` | Optional. The link to the workflow run that sends the request, either a run's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890`, or a run attempt's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890/attempts/2`. The `decide` job sets the attempt's link from the runner's `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. |
 

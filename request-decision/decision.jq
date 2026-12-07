@@ -3,7 +3,8 @@
 # The reusable workflow's decide job checks out this repository at the commit the caller pinned and runs this file,
 # and request-decision/test runs it against the saved cases, so the tests run exactly what ships.
 #
-# Input: {event_name, event, review_agent, membership, run_url}, where membership is null before a lookup, or "member",
+# Input: {event_name, event, review_agent, comment_command, membership, run_url}, where comment_command, which may be
+# missing or empty, is the comment command the caller chose, membership is null before a lookup, or "member",
 # "not-member" or "lookup-failed" after one, and run_url, which may be missing, is the link to the workflow run that
 # sends the request: a run's link, or a run attempt's (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
 #   {"decision": "skip", "reason": "<code>"}
@@ -130,16 +131,31 @@ def push:
     else gate_author($pr; $fire)
     end;
 
-# A comment command's first line, ignoring case, is "@<review agent>", whitespace, then "review", followed by
-# whitespace or the end of the line. The line may not start with whitespace, so a command quoted with ">",
-# indented as code or inside a fenced code block (whose first line is the fence) does not count. Returns the
-# comment after "review" (the rest of the first line and every later line, with Windows line endings made
+# The comment command the caller configured, with surrounding whitespace trimmed, or null when none is configured
+# (the input is missing, not a string, or blank): the comment command is then "@<review agent> review".
+def configured_command:
+  .comment_command
+  | if type == "string" then sub("^\\s+"; "") | sub("\\s+$"; "") else "" end
+  | if . == "" then null else . end;
+
+# A comment command's first line, ignoring case, starts with the command, followed by whitespace or the end of the
+# line. A configured command is matched as literal text, punctuation and spaces included. Without one, the command
+# is "@<review agent>", whitespace, then "review". The line may not start with whitespace, so a command quoted
+# with ">", indented as code or inside a fenced code block (whose first line is the fence) does not count. Returns
+# the comment after the command (the rest of the first line and every later line, with Windows line endings made
 # plain), or null when the comment is not a command.
 def command_rest:
   ((.event.comment.body // "") | gsub("\r\n"; "\n") | split("\n")) as $lines
   | ($lines[0] // "" | rtrimstr("\r")) as $line
   | ("@" + (.review_agent // "" | ascii_downcase)) as $prefix
-  | if $prefix != "@" and ($line | ascii_downcase | startswith($prefix))
+  | if configured_command != null then
+      (configured_command | ascii_downcase) as $command
+      | if ($line | ascii_downcase | startswith($command))
+        then $line[($command | length):]
+          | if test("\\A(?:[ \t]|\\z)") then [.] + $lines[1:] | join("\n") else null end
+        else null
+        end
+    elif $prefix != "@" and ($line | ascii_downcase | startswith($prefix))
     then $line[($prefix | length):]
       | (capture("^(?<command>[ \t]+review)(?:[ \t]|$)"; "i").command // null) as $command
       | if $command == null then null else ([.[($command | length):]] + $lines[1:] | join("\n")) end
@@ -149,7 +165,7 @@ def command_rest:
 # Comment command: a new comment on a pull request (drafts and forks included: the routine reviews by URL, and
 # no pull request code runs here). The requester is the comment's author. Comments by bots and by the review
 # agent are skipped before any lookup, so a review that mentions the agent cannot start another. Instructions
-# are the comment after "review", trimmed and capped, and go after the fixed text as a marked block of data.
+# are the comment after the command, trimmed and capped, and go after the fixed text as a marked block of data.
 def comment_command:
   .event.issue as $issue
   | .event.comment as $comment
