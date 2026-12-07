@@ -58,6 +58,9 @@ jobs:
       routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
       comment-command: "@project-helper inspect"
+    secrets:
+      CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}
+      CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}
 ```
 
 A team member then comments:
@@ -69,7 +72,7 @@ A team member then comments:
 and one review request is sent with the instructions `Focus on retries`. The command alone, `@project-helper inspect`, also works, with no instructions.
 
 - A set command replaces `@<review-agent> review` in that repository. Empty, the default, keeps it.
-- The command must fit on one line. A line break in it makes every comment skip as `comment-command-invalid`, and the run shows an error.
+- The command must fit on one line. A line break inside it makes every new pull request comment by a person skip as `comment-command-invalid`, and the run shows an error.
 
 Use a command that ordinary comments do not start with, because every comment that starts with it asks for a review.
 

@@ -29,7 +29,8 @@ class ExampleCallerTest(unittest.TestCase):
                 self.assertTrue(runs(comment_event(body)))
 
     def test_a_comment_by_a_bot_starts_no_job(self):
-        # The shared workflow skips every bot comment, a command as `bot`, so starting a run for one gains nothing.
+        # The shared workflow skips every bot comment, even a command, with the reason `bot`, so starting a run for one
+        # gains nothing.
         for body in ("@cipherstash-agent review", "Coverage report"):
             with self.subTest(body=body):
                 self.assertEqual(decision_for(comment_event(body, author_type="Bot"))["decision"], "skip")
