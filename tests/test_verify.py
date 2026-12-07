@@ -774,9 +774,12 @@ class GivenAnUnchangedPushThatTheSettleWaitSkipped(VerifyTest):
     now is not checked, because a push, a draft or a close after the settle job's read leaves it, so a correct skip
     would fail."""
 
-    def unchanged(self, pull=OPEN_PULL, reviews=None, at_reviewed=None, at_head=None, extra=(), **overrides):
+    def unchanged(
+        self, pull=OPEN_PULL, reviews=None, at_reviewed=None, at_head=None, extra=(), reviewed=BEFORE, **overrides
+    ):
+        """The settle job's diff-unchanged skip, which names reviewed, the reviewed commit it compared with."""
         reviews = (review(),) if reviews is None else reviews
-        skip = json.dumps({"decision": "skip", "reason": "diff-unchanged"})
+        skip = json.dumps({"decision": "skip", "reason": "diff-unchanged", "reviewed_sha": reviewed})
         env = {
             "EVENT_ACTION": "synchronize",
             "SENT": "",
@@ -788,7 +791,6 @@ class GivenAnUnchangedPushThatTheSettleWaitSkipped(VerifyTest):
             "REVIEW_AGENT": REVIEW_AGENT,
             **overrides,
         }
-        reviewed = reviews[-1]["commit_id"] if reviews else BEFORE
         routes = {
             PULL_PATH: (200, json.dumps(pull)),
             REVIEWS_1: (200, json.dumps(list(reviews))),
@@ -832,14 +834,32 @@ class GivenAnUnchangedPushThatTheSettleWaitSkipped(VerifyTest):
 
     def test_an_attestation_naming_an_ancestor_of_the_commit_before_the_push_passes(self):
         behind = (200, json.dumps({"status": "behind", "files": []}))
-        result = self.unchanged(reviews=(review(REVIEWED),), extra=((compare_path(BEFORE, REVIEWED), behind),))
+        result = self.unchanged(
+            reviews=(review(REVIEWED),), reviewed=REVIEWED, extra=((compare_path(BEFORE, REVIEWED), behind),)
+        )
         self.assert_passed(result)
+
+    def test_an_attestation_posted_after_the_settle_job_is_not_the_one_checked(self):
+        # The settle job compared with BEFORE. A later review, of a commit that is not an ancestor of the commit before
+        # the push, posted before this step ran (or before it was re-run), does not make that skip wrong.
+        diverged = (200, json.dumps({"status": "diverged", "files": []}))
+        result = self.unchanged(
+            reviews=(review(), review(REVIEWED)),
+            extra=(
+                (compare_path(BEFORE, REVIEWED), diverged),
+                (compare_path("main", REVIEWED), changes(edit(EDIT_CHANGED))),
+            ),
+        )
+        self.assert_passed(result)
+        self.assertNotIn(compare_path("main", REVIEWED), self.stub.paths())
 
     def test_an_attestation_naming_a_commit_that_is_not_an_ancestor_fails(self):
         for status in ("ahead", "diverged"):
             with self.subTest(status=status):
                 answer = (200, json.dumps({"status": status, "files": []}))
-                result = self.unchanged(reviews=(review(REVIEWED),), extra=((compare_path(BEFORE, REVIEWED), answer),))
+                result = self.unchanged(
+                    reviews=(review(REVIEWED),), reviewed=REVIEWED, extra=((compare_path(BEFORE, REVIEWED), answer),)
+                )
                 self.assert_failed(result, f"not the commit before the push, {BEFORE}, or an ancestor of it")
 
     def test_no_usable_attestation_fails(self):
@@ -870,6 +890,17 @@ class GivenAnUnchangedPushThatTheSettleWaitSkipped(VerifyTest):
                 result = self.unchanged(extra=extra)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(len(result.errors()), 1, result.stdout + result.stderr)
+
+    def test_a_skip_naming_no_reviewed_commit_fails(self):
+        for reviewed in (None, "", BEFORE[:7], BEFORE.upper()):
+            with self.subTest(reviewed=reviewed):
+                self.assert_failed(self.unchanged(reviewed=reviewed), "names no reviewed commit")
+
+    def test_a_skip_naming_a_commit_no_attestation_names_fails(self):
+        # The review agent attested BEFORE, but the skip names an ancestor of it that was never reviewed.
+        behind = (200, json.dumps({"status": "behind", "files": []}))
+        result = self.unchanged(reviewed=REVIEWED, extra=((compare_path(BEFORE, REVIEWED), behind),))
+        self.assert_failed(result, "no review attestation by @cipherstash-agent names the commit it compared with")
 
     def test_without_the_commit_before_the_push_or_the_review_agent_fails(self):
         for name, value in (

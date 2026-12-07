@@ -8,10 +8,11 @@ skip passes only when the settle job's own decision (SETTLE_DECISION) is that sk
 job fails. Then the pull request (PULL_REQUEST_NUMBER) is read once. A superseded, draft or closed skip passes only
 when it is in the state the skip names: its head is no longer the commit after the push (PUSHED_COMMIT), it is a draft,
 or it is not open. So a settle wait that skips every push as superseded, draft or closed fails. An unchanged push
-passes only when what its skip implies holds, whatever the pull request's state now: the review agent's
-(REVIEW_AGENT) last review attestation names the commit before the push (BEFORE_COMMIT) or an ancestor of it, and the
-pull request adds and removes the same lines there as at the commit after the push, line numbers aside. So a settle
-wait that skips a push that changed code fails, however the push was made.
+passes only when what its skip implies holds, whatever the pull request's state now: the reviewed commit the settle
+job's skip names is named by a review attestation by the review agent (REVIEW_AGENT), is the commit before the push
+(BEFORE_COMMIT) or an ancestor of it, and the pull request adds and removes the same lines there as at the commit after
+the push, line numbers aside. So a settle wait that skips a push that changed code fails, however the push was made,
+and a review posted after the settle job does not fail a correct skip.
 
 Otherwise passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the
 marker `integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`),
@@ -40,7 +41,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
 from helpers import Unreachable, error, escaped, github_headers, send, warning
 
@@ -264,11 +265,11 @@ def read_json(token: str, path: str, what: str, limit: int = MAX_BODY_BYTES) -> 
     return parsed(body.decode("utf-8", "replace")) if len(body) <= limit else None
 
 
-def attested_commit(token: str, number: str, agent: str) -> str | None:
-    """The commit the review agent's last review attestation on the pull request names, when it is the commit that
-    review was posted on, or None. The same rule as the settle job's, so a skip made without one is caught."""
+def attested_commits(token: str, number: str, agent: str) -> set[str]:
+    """Every commit a review attestation by the review agent on the pull request names, when it is the commit that
+    review was posted on. The same rule as the settle job's for one attestation."""
     what = "the pull request's reviews"
-    last = None
+    found: set[str] = set()
     for page in range(1, MAX_REVIEW_PAGES + 1):
         items = read_json(token, f"pulls/{number}/reviews?per_page={PAGE_SIZE}&page={page}", what)
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
@@ -276,27 +277,31 @@ def attested_commit(token: str, number: str, agent: str) -> str | None:
         for item in items:
             login = login_of(item)
             body = item.get("body")
+            commit = item.get("commit_id")
             # GitHub logins are not case-sensitive.
-            by_agent = login is not None and login.lower() == agent.lower()
-            if by_agent and isinstance(body, str) and ATTESTATION.match(body):
-                last = item
+            if login is None or login.lower() != agent.lower() or not isinstance(body, str):
+                continue
+            named = REVIEWED.search(body) if ATTESTATION.match(body) else None
+            if named and isinstance(commit, str) and COMMIT.fullmatch(commit) and commit.startswith(named.group(1)):
+                found.add(commit)
         if len(items) < PAGE_SIZE:
-            break
-    else:
-        raise Failed(f"The pull request has more reviews than the {MAX_REVIEW_PAGES * PAGE_SIZE} this check reads")
-    if last is None:
-        return None
-    named = REVIEWED.search(last["body"])
-    commit = last.get("commit_id")
-    if named is None or not isinstance(commit, str) or not COMMIT.fullmatch(commit):
-        return None
-    return commit if commit.startswith(named.group(1)) else None
+            return found
+    raise Failed(f"The pull request has more reviews than the {MAX_REVIEW_PAGES * PAGE_SIZE} this check reads")
 
 
-def pull_request_changes(token: str, base: str, commit: str) -> dict[str, tuple[Any, ...]]:
+class FileChange(NamedTuple):
+    """One file of the pull request's changes: its status, the name it had before a rename (None if it was not
+    renamed), and its patch with the line numbers taken out of each hunk header, or its contents' id when GitHub gives
+    no patch."""
+
+    status: Any
+    previous: Any
+    content: Any
+
+
+def pull_request_changes(token: str, base: str, commit: str) -> dict[str, FileChange]:
     """What the pull request adds and removes at commit, file by file, from GitHub's comparison of the base branch with
-    it, with the line numbers taken out of each hunk header: its status, the name it had before a rename, and its
-    patch, or its contents' id when GitHub gives no patch. Failed if the comparison is not clear and complete."""
+    it, line numbers aside. Failed if the comparison is not clear and complete."""
     what = f"the comparison of the base branch with commit {commit}"
     path = f"compare/{urllib.parse.quote(base, safe='/')}...{commit}"
     comparison = read_json(token, path, what, MAX_COMPARISON_BYTES)
@@ -305,7 +310,7 @@ def pull_request_changes(token: str, base: str, commit: str) -> dict[str, tuple[
         raise Failed(f"GitHub's answer for {what} lists no files, so the settle skip cannot be checked")
     if len(files) >= MAX_FILES:
         raise Failed(f"{what} lists {len(files)} files, the most GitHub lists, so the settle skip cannot be checked")
-    changes: dict[str, tuple[Any, ...]] = {}
+    changes: dict[str, FileChange] = {}
     for file in files:
         patch = file.get("patch")
         if isinstance(patch, str):
@@ -319,15 +324,17 @@ def pull_request_changes(token: str, base: str, commit: str) -> dict[str, tuple[
             content: Any = "\n".join(lines)
         else:
             content = file.get("sha")
-        changes[str(file.get("filename"))] = (file.get("status"), file.get("previous_filename"), content)
+        changes[str(file.get("filename"))] = FileChange(file.get("status"), file.get("previous_filename"), content)
     return changes
 
 
-def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str) -> None:
-    """Failed unless what a diff-unchanged skip implies holds: the review agent's last review attestation names the
-    commit before the push or an ancestor of it, and the pull request adds and removes the same lines there as at the
-    commit after the push, line numbers aside. Weaker than the settle job's check, which also compares where each edit
-    is, so a skip it made rightly always passes; a skip of a push that changed code does not."""
+def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str, decision: Any) -> None:
+    """Failed unless what a diff-unchanged skip implies holds: the reviewed commit the skip names (decision's
+    reviewed_sha) is named by a review attestation by the review agent, is the commit before the push or an ancestor of
+    it, and the pull request adds and removes the same lines there as at the commit after the push, line numbers aside.
+    The skip's own commit is checked, not the last attestation's, so a review posted after the settle job does not fail
+    a correct skip. Weaker than the settle job's check, which also compares where each edit is, so a skip it made
+    rightly always passes; a skip of a push that changed code does not."""
     before = os.environ.get("BEFORE_COMMIT", "")
     # GitHub gives a commit of all zeros when there was no commit before the push.
     if not COMMIT.fullmatch(before) or before == "0" * 40:
@@ -335,15 +342,20 @@ def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str) -
     agent = os.environ.get("REVIEW_AGENT", "")
     if not LOGIN.fullmatch(agent):
         raise Failed("REVIEW_AGENT is not a GitHub login, so the diff-unchanged skip cannot be checked")
+    reviewed = decision.get("reviewed_sha") if isinstance(decision, dict) else None
+    if not isinstance(reviewed, str) or not COMMIT.fullmatch(reviewed):
+        raise Failed(
+            "The settle wait's diff-unchanged skip names no reviewed commit, so the skip cannot be checked: "
+            "see its settle job"
+        )
     base = pull.get("base")
     base_ref = base.get("ref") if isinstance(base, dict) else None
     if not isinstance(base_ref, str) or not base_ref:
         raise Failed(f"Pull request #{number} names no base branch, so the diff-unchanged skip cannot be checked")
-    reviewed = attested_commit(token, number, agent)
-    if reviewed is None:
+    if reviewed not in attested_commits(token, number, agent):
         raise Failed(
             f"The settle wait skipped the push as diff-unchanged, but no review attestation by @{agent} names the "
-            "commit it reviewed, so there was nothing reviewed to compare with: see its settle job"
+            f"commit it compared with, {reviewed}, so that commit was not reviewed: see its settle job"
         )
     if reviewed != before:
         # Asked this way round, an ancestor gives "behind" and a comparison with no files.
@@ -354,21 +366,22 @@ def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str) -
             raise Failed(f"GitHub's answer for {what} was not a comparison, so the settle skip cannot be checked")
         if status not in ("behind", "identical"):
             raise Failed(
-                f"The settle wait skipped the push as diff-unchanged, but the last reviewed commit, {reviewed}, is not "
+                f"The settle wait skipped the push as diff-unchanged, but the reviewed commit, {reviewed}, is not "
                 f"the commit before the push, {before}, or an ancestor of it: see its settle job"
             )
     if pull_request_changes(token, base_ref, reviewed) != pull_request_changes(token, base_ref, pushed):
         raise Failed(
             f"The settle wait skipped the push as diff-unchanged, but the pull request's changes at {pushed} are not "
-            f"those at the last reviewed commit, {reviewed}: see its settle job"
+            f"those at the reviewed commit, {reviewed}: see its settle job"
         )
 
 
-def settled_state(token: str, reason: str) -> None:
+def settled_state(token: str, reason: str, decision: Any) -> None:
     """Failed unless the pull request is as the settle skip reason says. Read once. For a superseded, draft or closed
     skip, it must be in that state: the skip was made after the same read by the settle job, and a pull request does
     not leave these states by itself. A diff-unchanged skip is checked by what it implies instead, because a push, a
-    draft or a close after the settle job's read leaves the state it was made in."""
+    draft or a close after the settle job's read leaves the state it was made in. decision is the settle job's
+    decision, which for a diff-unchanged skip names the reviewed commit it compared with."""
     number = os.environ.get("PULL_REQUEST_NUMBER", "")
     pushed = os.environ.get("PUSHED_COMMIT", "")
     if not re.fullmatch(r"[1-9][0-9]*", number):
@@ -381,7 +394,7 @@ def settled_state(token: str, reason: str) -> None:
     if not isinstance(pull, dict) or not isinstance(head, dict):
         raise Failed(f"GitHub's answer for {what} was not a pull request, so the settle skip cannot be checked")
     if reason == "diff-unchanged":
-        unchanged_push(token, number, pull, pushed)
+        unchanged_push(token, number, pull, pushed, decision)
         return
     holds = {
         "superseded": head.get("sha") != pushed,
@@ -583,7 +596,8 @@ try:
     report(wait_for_reply(token, number, url, author))
 except NotReviewed as skipped:
     try:
-        settled_state(os.environ.get("GITHUB_TOKEN", ""), str(skipped))
+        settle_decision = parsed(os.environ.get("SETTLE_DECISION", ""))
+        settled_state(os.environ.get("GITHUB_TOKEN", ""), str(skipped), settle_decision)
     except Failed as failure:
         error(str(failure))
         sys.exit(1)

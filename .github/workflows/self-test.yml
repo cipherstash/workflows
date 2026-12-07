@@ -164,9 +164,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Reads the pull request's comments, and a comment's reactions, and for a push the settle wait skipped, the pull
-    # request itself and its reviews, and for a diff-unchanged skip, GitHub's comparisons of commits, which need
-    # contents read. This repository is public, so the checkout below needs no contents permission, as
-    # the review workflow's own jobs show.
+    # request itself and its reviews. contents: read is for a diff-unchanged skip's comparisons of commits only: this
+    # repository is public, so the checkout below needs no contents permission.
     permissions:
       contents: read
       issues: read
@@ -202,8 +201,8 @@ jobs:
           # For a push the settle wait skipped as diff-unchanged: the commit before the push, which the reviewed commit
           # must be or be an ancestor of. Empty for other events.
           BEFORE_COMMIT: ${{ github.event.before }}
-          # The review agent whose last review attestation a diff-unchanged skip compared with: the review workflow's
-          # review-agent input, which the review job leaves at its default.
+          # The review agent whose review attestation must name the commit a diff-unchanged skip compared with: the
+          # review workflow's review-agent input, which the review job leaves at its default.
           REVIEW_AGENT: cipherstash-agent
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}

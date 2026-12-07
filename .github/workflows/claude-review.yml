@@ -236,7 +236,7 @@ jobs:
   # Then it skips an unchanged push as diff-unchanged: one that leaves the pull request adding and removing the same
   # lines, at the same places, as at the commit the review agent's last review attestation names, when that commit is
   # the commit before the push or an ancestor of it, and the pull request's base branch was not changed after that
-  # review. Anything but a clear and complete answer there sends the request, with a warning. It holds only read
+  # review started (at or after the commit was made). Anything but a clear and complete answer there sends the request, with a warning. It holds only read
   # permissions and no secrets, because it runs for minutes: pull-requests: read for the pull request and its reviews,
   # issues: read for the pull request's events, which say when its base branch was changed, and contents: read to
   # compare commits. It has no concurrency group, so a superseded request ends on its own as a green skip, never as a

@@ -141,7 +141,7 @@ class GivenNoClearAnswerFromGitHub(SettleTest):
                 self.assertEqual(elsewhere.requests, [], "the redirect was followed")
 
     def test_a_body_that_is_not_json_fails_the_check(self):
-        self.assert_failed(self.settle({PULL_PATH: (200, "<html>not json</html>")}), "was not a pull request")
+        self.assert_failed(self.settle({PULL_PATH: (200, "<html>not json</html>")}), "was not JSON")
 
     def test_a_body_that_is_not_a_pull_request_fails_the_check(self):
         bodies: list[object] = [
@@ -162,25 +162,25 @@ class GivenNoClearAnswerFromGitHub(SettleTest):
 
     def test_an_answer_larger_than_a_pull_request_fails_the_check(self):
         body = json.dumps({"state": "open", "draft": False, "head": {"sha": HEAD}, "padding": "x" * 1_100_000})
-        self.assert_failed(self.settle({PULL_PATH: (200, body)}), "was not a pull request")
+        self.assert_failed(self.settle({PULL_PATH: (200, body)}), "was larger than this check reads")
 
     def test_an_answer_that_never_ends_is_cut_off_after_the_total_time(self):
         started = time.monotonic()
         result = self.settle({PULL_PATH: StubServer.DRIP}, substitutions={"TOTAL_SECONDS = 30": "TOTAL_SECONDS = 0.5"})
-        self.assert_failed(result, "Could not reach GitHub to read the pull request (TotalTimeout)")
+        self.assert_failed(result, "Could not reach GitHub to read pull request #42 (TotalTimeout)")
         self.assertLess(time.monotonic() - started, 5, "the check ran on past its total time")
 
     def test_no_answer_in_time_fails_the_check(self):
         result = self.settle(
             {PULL_PATH: StubServer.HANG}, substitutions={"TIMEOUT_SECONDS = 10": "TIMEOUT_SECONDS = 0.5"}
         )
-        self.assert_failed(result, "Could not reach GitHub to read the pull request")
+        self.assert_failed(result, "Could not reach GitHub to read pull request #42")
 
     def test_a_connection_closed_without_an_answer_fails_the_check(self):
-        self.assert_failed(self.settle({PULL_PATH: StubServer.DROP}), "Could not reach GitHub to read the pull request")
+        self.assert_failed(self.settle({PULL_PATH: StubServer.DROP}), "Could not reach GitHub to read pull request #42")
 
     def test_a_refused_connection_fails_the_check(self):
-        self.assert_failed(self.settle(api_url=closed_port_url()), "Could not reach GitHub to read the pull request")
+        self.assert_failed(self.settle(api_url=closed_port_url()), "Could not reach GitHub to read pull request #42")
 
     def test_an_empty_or_missing_token_fails_the_check_without_asking_github(self):
         for token in ("", None):
@@ -254,7 +254,11 @@ class GivenADecisionThatCannotBeChecked(SettleTest):
 # same lines, at the same places, as at the commit the review agent's last review attestation names, is skipped.
 REVIEWED = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
 OTHER = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
-UNCHANGED = {"decision": "skip", "reason": "diff-unchanged"}
+
+
+def unchanged_skip(reviewed=BEFORE):
+    """The diff-unchanged skip, which names the reviewed commit it compared with."""
+    return {"decision": "skip", "reason": "diff-unchanged", "reviewed_sha": reviewed}
 
 
 def compare_path(base, head):
@@ -308,6 +312,19 @@ def events(*items):
 # The pull request's base branch changed (it was retargeted, with GitHub's Edit button) before and after the review.
 RETARGETED_BEFORE = event("base_ref_changed", "2026-03-01T09:00:00Z")
 RETARGETED_AFTER = event("base_ref_changed", "2026-03-02T11:00:00Z")
+
+
+def commit_path(commit):
+    """GitHub's answer for a commit, which says when it was made."""
+    return f"/repos/cipherstash/example/commits/{commit}"
+
+
+# When the reviewed commit was made: before its review started, and so before the attestation was posted.
+COMMITTED_AT = "2026-03-02T09:30:00Z"
+
+
+def commit(sha, committed_at=COMMITTED_AT):
+    return (200, json.dumps({"sha": sha, "commit": {"committer": {"name": "Octo Cat", "date": committed_at}}}))
 
 
 def ancestry_path(attested):
@@ -386,6 +403,7 @@ def routes(
     table = {
         PULL_PATH: pull_request(),
         REVIEWS_PATH: reviews(attestation(attested)),
+        commit_path(attested): commit(attested),
         EVENTS_PATH: events(event("labeled", "2026-03-02T11:00:00Z")),
         compare_path("main", attested): changes(changed_file(at_attested)),
         compare_path("main", HEAD): changes(changed_file(at_head), merge_base=head_base),
@@ -398,8 +416,8 @@ def routes(
 
 
 class UnchangedPushTest(SettleTest):
-    def assert_unchanged(self, result):
-        self.assertEqual(self.decision(result), UNCHANGED)
+    def assert_unchanged(self, result, reviewed=BEFORE):
+        self.assertEqual(self.decision(result), unchanged_skip(reviewed))
         # An unchanged push is an expected outcome: the run stays green and quiet.
         self.assertEqual(result.errors(), [])
         self.assertEqual(result.warnings(), [])
@@ -447,7 +465,7 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
         # The attestation names an ancestor of the commit before the push, and the pull request's changes are those
         # it reviewed: say a push that changed a line and the push that changed it back.
         table = routes((ancestry_path(REVIEWED), ancestry("behind")), attested=REVIEWED)
-        self.assert_unchanged(self.settle(table))
+        self.assert_unchanged(self.settle(table), REVIEWED)
         # Asked with the commit before the push first, so the answer lists no files however far apart they are.
         self.assertIn(ancestry_path(REVIEWED), self.stub.paths())
         self.assertNotIn(compare_path(REVIEWED, BEFORE), self.stub.paths())
@@ -469,6 +487,7 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
             [
                 PULL_PATH,
                 REVIEWS_PATH,
+                commit_path(BEFORE),
                 EVENTS_PATH,
                 compare_path("main", BEFORE),
                 compare_path("main", HEAD),
@@ -481,6 +500,12 @@ class GivenAPushThatChangesNothing(UnchangedPushTest):
         table = routes()
         table[EVENTS_PATH] = events(RETARGETED_BEFORE, event("labeled", "2026-03-02T11:00:00Z"))
         self.assert_unchanged(self.settle(table))
+
+    def test_the_skip_names_the_reviewed_commit_it_compared_with(self):
+        # So the self-test checks the commit the settle job compared with, not a later attestation's.
+        table = routes((ancestry_path(REVIEWED), ancestry("behind")), attested=REVIEWED)
+        decision = self.decision(self.settle(table))
+        self.assertEqual(decision, {"decision": "skip", "reason": "diff-unchanged", "reviewed_sha": REVIEWED})
 
     def test_what_the_base_branch_changed_is_not_read_when_the_merge_base_is_the_same(self):
         self.settle(routes(at_head=EDIT, head_base=BASE))
@@ -521,6 +546,21 @@ class GivenAPushThatChangesSomething(UnchangedPushTest):
                 table[EVENTS_PATH] = events(RETARGETED_BEFORE, event("base_ref_changed", when))
                 self.assert_sent(self.settle(table))
                 self.assertNotIn(compare_path("main", HEAD), self.stub.paths())
+
+    def test_a_base_branch_changed_while_the_review_ran_is_sent(self):
+        # The review read the pull request's changes when it started, after its commit was made, and posted its
+        # attestation at the end. A change of base branch between the two was not in what it read.
+        table = routes(at_head=EDIT, head_base=BASE)
+        table[EVENTS_PATH] = events(RETARGETED_BEFORE, event("base_ref_changed", "2026-03-02T09:55:00Z"))
+        self.assert_sent(self.settle(table))
+        self.assertNotIn(compare_path("main", HEAD), self.stub.paths())
+
+    def test_a_commit_time_later_than_the_attestation_is_not_used(self):
+        # A commit's time is set by whoever made it, so the attestation's time is the latest the review started.
+        table = routes(at_head=EDIT, head_base=BASE)
+        table[commit_path(BEFORE)] = commit(BEFORE, committed_at="2026-03-03T00:00:00Z")
+        table[EVENTS_PATH] = events(RETARGETED_AFTER)
+        self.assert_sent(self.settle(table))
 
     def test_a_base_branch_changed_after_the_review_on_a_later_page_of_events_is_sent(self):
         table = routes(at_head=EDIT, head_base=BASE)
@@ -667,6 +707,22 @@ class GivenTheComparisonCannotBeMade(UnchangedPushTest):
                 table = routes()
                 table[EVENTS_PATH] = answer
                 self.assert_sent(self.settle(table), "the pull request's events")
+
+    def test_the_reviewed_commit_cannot_be_read(self):
+        bad = (
+            (404, "{}"),
+            (200, "not json"),
+            (200, "[]"),
+            (200, json.dumps({"sha": BEFORE, "commit": {}})),
+            commit(BEFORE, committed_at="yesterday"),
+            StubServer.DROP,
+        )
+        for answer in bad:
+            with self.subTest(answer=answer):
+                table = routes()
+                table[commit_path(BEFORE)] = answer
+                self.assert_sent(self.settle(table), f"commit {BEFORE}")
+                self.assertNotIn(EVENTS_PATH, self.stub.paths())
 
     def test_more_events_than_the_check_reads(self):
         table = routes()

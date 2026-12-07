@@ -33,7 +33,7 @@ A push whose Push request is not sent because a newer push came during the settl
 _Avoid_: skipped push, look-back
 
 **Unchanged push**:
-A push that leaves the pull request adding and removing the same lines, at the same places, as at the commit named by the review agent's last review attestation, when that commit is the commit before the push or an ancestor of it, and the pull request's base branch has not changed since that review. Examples are a clean rebase, a clean merge of the base branch and an empty commit. After the settle wait it is skipped as `diff-unchanged`. With no such attestation, a push is never unchanged, and anything but a clear and complete answer from GitHub sends the review.
+A push that leaves the pull request adding and removing the same lines, at the same places, as at the commit named by the review agent's last review attestation, when that commit is the commit before the push or an ancestor of it, and the pull request's base branch has not changed since that review started. Examples are a clean rebase, a clean merge of the base branch and an empty commit. After the settle wait it is skipped as `diff-unchanged`. With no such attestation, a push is never unchanged, and anything but a clear and complete answer from GitHub sends the review.
 _Avoid_: no-op push, trivial rebase
 
 **Team member**:
