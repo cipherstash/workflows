@@ -14,8 +14,8 @@
 #    "instructions": "…" or null, "react": true, "text": "…"}
 #   {"decision": "fire", "kind": "requested-reviewer", "requester": "<login>", "pull_request": {…}, "react": false,
 #    "text": "…"}
-#   {"decision": "fire", "kind": "push", "requester": "<login>", "pull_request": {…}, "head_sha": "<commit>" or null,
-#    "react": false, "text": "…"}
+#   {"decision": "fire", "kind": "push", "requester": "<login>", "pull_request": {…}, "before_sha": "<commit>" or null,
+#    "head_sha": "<commit>" or null, "react": false, "text": "…"}
 
 def skip($reason): {decision: "skip", reason: $reason};
 
@@ -103,8 +103,9 @@ def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else nu
 # by the review agent's last review attestation when that commit is an ancestor of the commit before the push, so the
 # commits of a push that had no review of its own are reviewed with the next one. Only the review agent's attestations
 # count, so another commenter cannot move the start. The review agent is named only when it is a GitHub login. Without
-# both commit ids, it asks for a review of the whole pull request. The decision carries the commit after the push as
-# head_sha (null when it is not a commit id), so later jobs need not read the event again.
+# both commit ids, it asks for a review of the whole pull request. The decision carries the commit before the push as
+# before_sha and the commit after it as head_sha (each null when it is not a commit id), so later jobs need not read
+# the event again.
 def push:
   .event.pull_request as $pr
   | (.event.before | commit_id) as $before
@@ -112,6 +113,7 @@ def push:
   | (.review_agent | if type == "string" and test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\\z") then . else "the review agent" end) as $agent
   | (
       request("push"; $pr.user.login; $pr.number; $pr.html_url)
+      | .before_sha = $before
       | .head_sha = $after
       | if $before != null and $after != null
         then .text += "\n\nCommits pushed: the pull request moved from commit \($before) to commit \($after). Review the changes from \($before) to \($after), with the whole pull request as context. An earlier push may have had no review of its own, for example when a newer push replaced it before its review was requested, so also review the earlier changes not yet reviewed: if the last review attestation that \($agent) posted on this pull request names a commit that is an ancestor of \($before), start from that commit instead of \($before). If \($before) is not an ancestor of \($after), as after a force push or a rebase, review the whole pull request instead. Leave out changes that only came from merging the base branch in."

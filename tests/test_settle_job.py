@@ -13,14 +13,15 @@ PUSH = {
     "requester": "octocat",
     "pull_request": {"number": 42, "url": "https://github.com/cipherstash/example/pull/42"},
     "react": False,
+    "before_sha": "1111111111111111111111111111111111111111",
     "head_sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
     "text": "Review pull request #42 in cipherstash/example.",
 }
 COMMENT = {**PUSH, "kind": "comment-command", "react": True, "comment_id": 7}
-for kind_only in ("head_sha",):
-    del COMMENT[kind_only]
 READY = {**PUSH, "kind": "ready"}
-del READY["head_sha"]
+for kind_only in ("before_sha", "head_sha"):
+    del COMMENT[kind_only]
+    del READY[kind_only]
 REQUESTED = {**READY, "kind": "requested-reviewer"}
 SKIP = {"decision": "skip", "reason": "draft"}
 SUPERSEDED = {"decision": "skip", "reason": "superseded"}
@@ -56,9 +57,9 @@ class SettleJobTest(unittest.TestCase):
             with self.subTest(decision=decision):
                 self.assertFalse(runs("settle", needs(decision)))
 
-    def test_it_holds_only_pull_requests_read(self):
+    def test_it_holds_only_read_permissions(self):
         entries = _yq('.jobs.settle.permissions | to_entries | map(.key + "=" + .value) | .[]').split()
-        self.assertEqual(entries, ["pull-requests=read"])
+        self.assertEqual(sorted(entries), ["contents=read", "issues=read", "pull-requests=read"])
 
     def test_it_holds_no_secrets(self):
         job = _yq(".jobs.settle | tojson")
@@ -77,16 +78,26 @@ class SettleJobTest(unittest.TestCase):
         self.assertEqual(step_field("settle", "check", ".env.SETTLE_MINUTES"), "${{ inputs.settle-minutes }}")
         self.assertEqual(step_field("settle", "check", '."continue-on-error"'), "true")
 
+    def test_its_step_gets_the_review_agent_whose_attestations_count(self):
+        self.assertEqual(step_field("settle", "check", ".env.REVIEW_AGENT"), "${{ inputs.review-agent }}")
+
     def test_the_settle_wait_is_an_input_of_five_minutes_by_default(self):
         self.assertEqual(_yq('.on.workflow_call.inputs."settle-minutes".type').strip(), "number")
         self.assertEqual(_yq('.on.workflow_call.inputs."settle-minutes".default').strip(), "5")
 
-    def test_its_timeout_leaves_room_for_the_longest_wait(self):
-        found = re.search(r"^MAX_MINUTES = ([0-9]+)$", (STEPS_DIR / "settle.py").read_text(encoding="utf-8"), re.M)
-        if found is None:
-            self.fail("steps/settle.py has no MAX_MINUTES line")
-        # The wait, then at most two of the shared helper's 30-second requests' worth, and the checkout.
-        self.assertGreaterEqual(int(_yq('.jobs.settle."timeout-minutes"').strip()), int(found.group(1)) + 5)
+    def test_its_timeout_leaves_room_for_the_longest_wait_and_every_request(self):
+        source = (STEPS_DIR / "settle.py").read_text(encoding="utf-8")
+        minutes = re.search(r"^MAX_MINUTES = ([0-9]+)$", source, re.M)
+        pages = re.search(r"^MAX_REVIEW_PAGES = ([0-9]+)$", source, re.M)
+        event_pages = re.search(r"^MAX_EVENT_PAGES = ([0-9]+)$", source, re.M)
+        if minutes is None or pages is None or event_pages is None:
+            self.fail("steps/settle.py has no MAX_MINUTES, MAX_REVIEW_PAGES or MAX_EVENT_PAGES line")
+        # The wait, then the shared helper's 30-second limit for each request: the pull request, each page of its
+        # reviews, each page of its events, the ancestry comparison, the two comparisons with the base branch, and the
+        # comparison of their two merge bases when they differ. Two minutes for the checkout.
+        requests = 1 + int(pages.group(1)) + int(event_pages.group(1)) + 1 + 3
+        needed = int(minutes.group(1)) + -(-requests * 30 // 60) + 2
+        self.assertGreaterEqual(int(_yq('.jobs.settle."timeout-minutes"').strip()), needed)
 
 
 class FireJobTest(unittest.TestCase):
@@ -105,6 +116,7 @@ class FireJobTest(unittest.TestCase):
             ("success", SETTLE_FAILED),
             ("success", {"decision": "skip", "reason": "draft"}),
             ("success", {"decision": "skip", "reason": "closed"}),
+            ("success", {"decision": "skip", "reason": "diff-unchanged"}),
             ("failure", PUSH),
             ("failure", None),
             ("skipped", None),

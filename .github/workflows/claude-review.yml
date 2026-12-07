@@ -27,6 +27,8 @@
 #     decision names the commit after the push.
 #     It is not sent at once: the settle job waits for pushes to settle (the settle-minutes input) and sends it only if
 #     no newer commit was pushed and the pull request is still open and ready, so a burst of pushes gets one review.
+#     A push that changes nothing since the review agent's last reviewed commit, such as a clean rebase, a clean merge
+#     of the base branch or an empty commit, is skipped as diff-unchanged.
 name: Claude review
 
 on:
@@ -231,10 +233,15 @@ jobs:
   # Runs only for a Push fire. After the wait it reads the pull request once, and passes the request on only if the pull
   # request is still open, still ready and its head is still the commit after the push; otherwise it skips as
   # superseded, draft or closed. Anything but a clear answer from GitHub is the settle-check-failed skip, with an error.
-  # It holds only pull-requests: read and no secrets, because it runs for minutes. It has no concurrency group, so a
-  # superseded request ends on its own as a green skip, never as a cancelled run, and a comment command or a requested
-  # reviewer never waits for it. The job itself stays green: its one step that can fail has continue-on-error, and
-  # its output falls back to the settle-check-failed skip.
+  # Then it skips an unchanged push as diff-unchanged: one that leaves the pull request adding and removing the same
+  # lines, at the same places, as at the commit the review agent's last review attestation names, when that commit is
+  # the commit before the push or an ancestor of it, and the pull request's base branch was not changed after that
+  # review started (at or after the commit was made). Anything but a clear and complete answer there sends the request, with a warning. It holds only read
+  # permissions and no secrets, because it runs for minutes: pull-requests: read for the pull request and its reviews,
+  # issues: read for the pull request's events, which say when its base branch was changed, and contents: read to
+  # compare commits. It has no concurrency group, so a superseded request ends on its own as a green skip, never as a
+  # cancelled run, and a comment command or a requested reviewer never waits for it. The job itself stays green: its one
+  # step that can fail has continue-on-error, and its output falls back to the settle-check-failed skip.
   settle:
     needs: decide
     if: fromJSON(needs.decide.outputs.decision).decision == 'fire' && fromJSON(needs.decide.outputs.decision).kind == 'push'
@@ -242,6 +249,8 @@ jobs:
     # The longest wait, 30 minutes, and the check's own time limits, with room to spare.
     timeout-minutes: 40
     permissions:
+      contents: read
+      issues: read
       pull-requests: read
     outputs:
       # The final decision for a Push request: the decide job's decision, passed on as it was written, or a skip.
@@ -270,10 +279,12 @@ jobs:
         id: check
         continue-on-error: true
         env:
-          # The job's own token, which can only read pull requests.
+          # The job's own token, which can only read pull requests and the repository's contents.
           GITHUB_TOKEN: ${{ github.token }}
           DECISION: ${{ needs.decide.outputs.decision }}
           SETTLE_MINUTES: ${{ inputs.settle-minutes }}
+          # Only this login's review attestations count for the unchanged-push check.
+          REVIEW_AGENT: ${{ inputs.review-agent }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The settle check's file, from this repository's checkout. Python's standard library only (3.10 features),
           # so nothing is installed; tests/test_settle.py runs this file.
