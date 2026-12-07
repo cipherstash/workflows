@@ -24,6 +24,8 @@ class GivenAReadyRequestByTheReviewAgent(unittest.TestCase):
                 "first",
                 {
                     "REVIEW_AGENT": "cipherstash-agent",
+                    # The authorization input's default, which a real run always passes.
+                    "AUTHORIZATION": "team",
                     "CHECKOUT_OUTCOME": "success",
                     "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
                 },
@@ -56,6 +58,8 @@ class GivenAPullRequestComment(unittest.TestCase):
                 "first",
                 {
                     "REVIEW_AGENT": "cipherstash-agent",
+                    # The authorization input's default, which a real run always passes.
+                    "AUTHORIZATION": "team",
                     "CHECKOUT_OUTCOME": "success",
                     "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
                     **env,
