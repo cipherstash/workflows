@@ -643,6 +643,30 @@ class GivenTheComparisonCannotBeMade(UnchangedPushTest):
         no_patch = {"filename": "src/keys.py", "status": "modified", "sha": "8" * 40, "changes": 900}
         self.assert_sent(self.settle(routes(base_changes=(no_patch,))), "base branch")
 
+    def test_a_base_branch_change_to_a_file_the_pull_request_has_no_patch_for(self):
+        # The pull request changes logo.png, and GitHub gives no patch for it, only its contents' id. The base branch
+        # also changed logo.png, and the push kept the pull request's version, so its id is the same: the pull request
+        # now undoes the base branch's change, which no review saw. With or without a patch for the base branch's
+        # change, and under the name the file had before the pull request renamed it, the push is sent.
+        binary = {"filename": "logo.png", "status": "modified", "changes": 0, "sha": "6" * 40}
+        renamed = {**binary, "filename": "brand.png", "status": "renamed", "previous_filename": "logo.png"}
+        base_patch = changed_file("@@ -1 +1 @@\n-a\n+b\n", "logo.png")
+        base_no_patch = {"filename": "logo.png", "status": "modified", "changes": 0, "sha": "9" * 40}
+        for pulled, base in ((binary, base_no_patch), (binary, base_patch), (renamed, base_no_patch)):
+            with self.subTest(pulled=pulled["filename"], base_patch="patch" in base):
+                table = routes(base_changes=(BASE_ADDS_FOUR_LINES_ABOVE, base))
+                table[compare_path("main", BEFORE)] = changes(changed_file(EDIT), pulled)
+                at_head = changes(changed_file(EDIT_MOVED_DOWN), pulled, merge_base=NEWER_BASE)
+                table[compare_path("main", HEAD)] = at_head
+                self.assert_sent(self.settle(table), "base branch")
+
+    def test_a_base_branch_change_to_another_file_leaves_a_file_with_no_patch_unchanged(self):
+        binary = {"filename": "logo.png", "status": "modified", "changes": 0, "sha": "6" * 40}
+        table = routes(base_changes=(BASE_ADDS_FOUR_LINES_ABOVE, BASE_CHANGES_ANOTHER_FILE))
+        table[compare_path("main", BEFORE)] = changes(changed_file(EDIT), binary)
+        table[compare_path("main", HEAD)] = changes(changed_file(EDIT_MOVED_DOWN), binary, merge_base=NEWER_BASE)
+        self.assert_unchanged(self.settle(table))
+
     def test_a_base_branch_change_that_lists_too_many_files(self):
         many = [changed_file("@@ -1 +1 @@\n-a\n+b\n", f"src/file{number}.py") for number in range(300)]
         self.assert_sent(self.settle(routes(base_changes=many)), "300")

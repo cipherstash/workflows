@@ -339,7 +339,7 @@ def changes_at(token: str, base: str, commit: str) -> Changes:
             content: tuple[Any, ...] = ("patch", hunks(patch, what))
         elif isinstance(contents, str) and COMMIT.fullmatch(contents):
             # GitHub gives no patch for a binary file or a very large one: its contents' id stands for it, so any
-            # change to it, even one a rebase made, counts.
+            # change to it, even one a rebase made, counts, and so does any change the base branch made to it.
             content = ("contents", contents)
         else:
             raise Unclear(f"{what} gives neither a patch nor the contents of a changed file")
@@ -388,6 +388,10 @@ def same_places(token: str, reviewed: Changes, pushed: Changes) -> bool:
         moved = base_edits(token, reviewed.merge_base, pushed.merge_base)
     for name, (_, previous, (kind, before)) in reviewed.files.items():
         if kind != "patch":
+            # Only the contents' id stands for this file, and it does not say whether the pull request still makes the
+            # base branch's change to it or now undoes it. So any change the base branch made to it cannot be told.
+            if name in moved or (isinstance(previous, str) and previous in moved):
+                raise Unclear(f"the base branch changed {name}, which GitHub gives no patch for")
             continue
         after = pushed.files[name][2][1]
         # The hunks' start lines are in the file before the pull request's change: the one it renamed, if it did.
