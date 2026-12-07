@@ -8,7 +8,9 @@ skip passes only when the settle job's own decision (SETTLE_DECISION) is that sk
 job fails, and only when the pull request (PULL_REQUEST_NUMBER), read once, is in the state the skip names: its head is
 no longer the commit after the push (PUSHED_COMMIT), it is a draft, it is not open, or, for an unchanged push, it is
 still open and ready at the commit after the push. So a settle wait that skips every push as superseded, draft or
-closed fails.
+closed fails. An unchanged push also fails when GitHub's comparison of the commit before the push (BEFORE_COMMIT) with
+the commit after it shows only new commits, none a merge, that change files: such a push always changes what the
+pull request adds and removes, so a settle wait that skips every push as diff-unchanged fails too.
 
 Otherwise passes only when a comment on the pull request, by the stub routine's account (REPLY_AUTHOR), contains the
 marker `integration-test: received` and this run attempt's link (`<server>/<repo>/actions/runs/<id>/attempts/<n>`),
@@ -20,11 +22,12 @@ not for the comment that started the run, no 👀 reaction came in time, or no r
 how many comments were read and how many carried the marker and this attempt's link but came from another author).
 
 Inputs, all environment variables: DECISION, SETTLE_DECISION and SENT (the review workflow's outputs), EVENT_NAME and
-EVENT_ACTION (the event that started the run), PULL_REQUEST_NUMBER and PUSHED_COMMIT (a push's pull request and the
-commit after the push), COMMENT_ID (the id of the comment that started a comment command's run),
-REPLY_AUTHOR (the login the stub routine posts as), REACTION_AUTHOR (the login the review workflow's react job reacts
-as), GITHUB_TOKEN (the job's token, which only reads comments and reactions) and the runner's GITHUB_API_URL,
-GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
+EVENT_ACTION (the event that started the run), PULL_REQUEST_NUMBER, BEFORE_COMMIT and PUSHED_COMMIT (a push's pull
+request and the commits before and after the push), COMMENT_ID (the id of the comment that started a comment
+command's run), REPLY_AUTHOR (the login the stub routine posts as), REACTION_AUTHOR (the login the review workflow's
+react job reacts as), GITHUB_TOKEN (the job's token, which only reads comments, reactions, pull requests and the
+repository's contents) and the runner's GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_SERVER_URL, GITHUB_RUN_ID,
+GITHUB_RUN_ATTEMPT, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
 Python's standard library only (3.10 features); tests/test_verify.py runs this file.
 """
 
@@ -228,6 +231,44 @@ def listing_page(token: str, path: str, what: str, noun: str) -> list[Any]:
     return items
 
 
+def read_json(token: str, path: str, what: str) -> Any:
+    """The JSON answer to a GET of the repository's path, read once, or Failed. what names the answer in messages."""
+    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
+    request = urllib.request.Request(  # noqa: S310
+        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
+        headers=github_headers(token),
+    )
+    try:
+        status, body = send(request, read_ok_bytes=MAX_BODY_BYTES + 1)
+    except Unreachable as failure:
+        raise Failed(f"Could not reach GitHub to read {what} ({failure.kind}), to check the settle skip") from None
+    if status != 200:
+        raise Failed(f"GitHub answered HTTP {status} when asked for {what}, to check the settle skip")
+    return parsed(body.decode("utf-8", "replace")) if len(body) <= MAX_BODY_BYTES else None
+
+
+def changes_files(token: str, before: str, pushed: str) -> bool:
+    """Whether the push was only new commits on top of the commit before it, none a merge, that change files, from
+    GitHub's comparison of the two, or Failed. Such a push changes what the pull request adds and removes: no merge
+    means its merge base with the base branch stayed where it was, so a changed file is a changed diff. A rebase, a
+    merge, an empty commit, or more commits than the comparison lists cannot be told apart from an unchanged push here,
+    so they are not counted."""
+    what = f"the comparison of commit {before} with commit {pushed}"
+    comparison = read_json(token, f"compare/{before}...{pushed}", what)
+    status = comparison.get("status") if isinstance(comparison, dict) else None
+    if not isinstance(comparison, dict) or status not in ("ahead", "behind", "diverged", "identical"):
+        raise Failed(f"GitHub's answer for {what} was not a comparison, so the settle skip cannot be checked")
+    commits = comparison.get("commits")
+    files = comparison.get("files")
+    if status != "ahead" or not isinstance(commits, list) or not isinstance(files, list):
+        return False
+    if comparison.get("total_commits") != len(commits):
+        return False
+    merges = [c for c in commits if not isinstance(c, dict) or not isinstance(c.get("parents"), list)
+              or len(c["parents"]) != 1]
+    return not merges and len(files) > 0
+
+
 def settled_state(token: str, reason: str) -> None:
     """Failed unless the pull request is in the state the settle skip reason names. Read once: the skip was made after
     the same read by the settle job, and a pull request does not leave these states by itself."""
@@ -238,18 +279,7 @@ def settled_state(token: str, reason: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", pushed):
         raise Failed("PUSHED_COMMIT is not a commit id, so the settle skip cannot be checked")
     what = f"pull request #{number}"
-    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
-    request = urllib.request.Request(  # noqa: S310
-        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{number}",
-        headers=github_headers(token),
-    )
-    try:
-        status, body = send(request, read_ok_bytes=MAX_BODY_BYTES + 1)
-    except Unreachable as failure:
-        raise Failed(f"Could not reach GitHub to read {what} ({failure.kind}), to check the settle skip") from None
-    if status != 200:
-        raise Failed(f"GitHub answered HTTP {status} when asked for {what}, to check the settle skip")
-    pull = parsed(body.decode("utf-8", "replace")) if len(body) <= MAX_BODY_BYTES else None
+    pull = read_json(token, f"pulls/{number}", what)
     head = pull.get("head") if isinstance(pull, dict) else None
     if not isinstance(pull, dict) or not isinstance(head, dict):
         raise Failed(f"GitHub's answer for {what} was not a pull request, so the settle skip cannot be checked")
@@ -264,6 +294,17 @@ def settled_state(token: str, reason: str) -> None:
         raise Failed(
             f"The settle wait skipped the push as {reason}, but {what} is not in that state "
             f"(state {pull.get('state')!r}, draft {pull.get('draft')!r}, head {head.get('sha')!r}): see its settle job"
+        )
+    if reason != "diff-unchanged":
+        return
+    before = os.environ.get("BEFORE_COMMIT", "")
+    # GitHub gives a commit of all zeros when there was no commit before the push.
+    if not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
+        raise Failed("BEFORE_COMMIT is not a commit id, so the diff-unchanged skip cannot be checked")
+    if changes_files(token, before, pushed):
+        raise Failed(
+            f"The settle wait skipped the push as diff-unchanged, but the push added commits after {before}, none a "
+            "merge, that change files, which changes what the pull request adds and removes: see its settle job"
         )
 
 

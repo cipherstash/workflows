@@ -164,9 +164,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Reads the pull request's comments, and a comment's reactions, and for a push the settle wait skipped, the pull
-    # request itself. This repository is public, so the checkout below needs no contents permission, as the review
-    # workflow's own jobs show.
+    # request itself, and for a diff-unchanged skip, GitHub's comparison of the commits before and after the push,
+    # which needs contents read. This repository is public, so the checkout below needs no contents permission, as
+    # the review workflow's own jobs show.
     permissions:
+      contents: read
       issues: read
       pull-requests: read
     env:
@@ -197,6 +199,10 @@ jobs:
           # can check the pull request is in the state the skip names. Empty for other events.
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
           PUSHED_COMMIT: ${{ github.event.after }}
+          # For a push the settle wait skipped as diff-unchanged: the commit before the push, so the step can check
+          # that the push was not plain new commits that change files, which always change what the pull request adds
+          # and removes. Empty for other events.
+          BEFORE_COMMIT: ${{ github.event.before }}
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}

@@ -405,7 +405,7 @@ class SelfTestWorkflowTest(unittest.TestCase):
         self.assertEqual(value(".jobs.verify.if"), "${{ !cancelled() && needs.review.result != 'skipped' }}")
         self.assertEqual(
             value('.jobs.verify.permissions | to_entries | map(.key + "=" + .value) | .[]').split(),
-            ["issues=read", "pull-requests=read"],
+            ["contents=read", "issues=read", "pull-requests=read"],
         )
 
     def test_the_verify_job_is_told_which_event_started_the_run(self):
