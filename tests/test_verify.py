@@ -641,38 +641,10 @@ SETTLED_STATE = {
     "superseded": {"state": "open", "draft": False, "head": {"sha": NEWER}},
     "draft": {"state": "open", "draft": True, "head": {"sha": PUSHED}},
     "closed": {"state": "closed", "draft": False, "head": {"sha": PUSHED}},
-    # An unchanged push leaves the pull request open and ready, at the commit after the push.
-    "diff-unchanged": {"state": "open", "draft": False, "head": {"sha": PUSHED}},
 }
 # A pull request in none of the states above but superseded, and one in that state alone.
 UNSETTLED = {"state": "open", "draft": False, "head": {"sha": PUSHED}}
 SUPERSEDED_ONLY = {"state": "open", "draft": False, "head": {"sha": NEWER}}
-BEFORE = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
-COMPARE_PATH = f"/repos/cipherstash/example/compare/{BEFORE}...{PUSHED}"
-CHANGED_FILE = {"filename": "README.md", "status": "modified", "patch": "@@ -1 +1 @@\n-old\n+new"}
-
-
-def comparison(status, files=(), parents=(1,), total=None):
-    """GitHub's comparison of the commit before the push with the commit after it: one commit per entry of parents,
-    with that many parents each."""
-    commits = [{"sha": f"{n:040x}", "parents": [{"sha": f"{p:040x}"} for p in range(count)]}
-               for n, count in enumerate(parents)]
-    return (200, json.dumps({
-        "status": status,
-        "total_commits": len(commits) if total is None else total,
-        "commits": commits,
-        "files": list(files),
-    }))
-
-
-# How each push the settle job can rightly skip as diff-unchanged compares with the commit before it.
-UNCHANGED_PUSHES = {
-    "a clean rebase": comparison("diverged", [CHANGED_FILE]),
-    "a merge of the base branch": comparison("ahead", [CHANGED_FILE], parents=(2,)),
-    "an empty commit": comparison("ahead", []),
-    "the same commit": comparison("identical", [], parents=()),
-    "more commits than the comparison lists": comparison("ahead", [CHANGED_FILE], total=300),
-}
 
 
 class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
@@ -682,7 +654,7 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
     then reads the pull request and passes only when it is in the state the skip names, so a settle wait that skips
     every push fails."""
 
-    def settled(self, reason, pull, compared=UNCHANGED_PUSHES["a clean rebase"], **overrides):
+    def settled(self, reason, pull, **overrides):
         skip = json.dumps({"decision": "skip", "reason": reason})
         env = {
             "EVENT_ACTION": "synchronize",
@@ -691,18 +663,16 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
             "SETTLE_DECISION": skip,
             "PULL_REQUEST_NUMBER": "42",
             "PUSHED_COMMIT": PUSHED,
-            "BEFORE_COMMIT": BEFORE,
             **overrides,
         }
-        return self.verify(routes={PULL_PATH: (200, json.dumps(pull)), COMPARE_PATH: compared}, **env)
+        return self.verify(routes={PULL_PATH: (200, json.dumps(pull))}, **env)
 
     def test_a_skip_passes_when_the_pull_request_is_in_the_state_it_names(self):
         for reason, pull in SETTLED_STATE.items():
             with self.subTest(reason=reason):
                 result = self.settled(reason, pull)
                 self.assert_passed(result)
-                read = [PULL_PATH, COMPARE_PATH] if reason == "diff-unchanged" else [PULL_PATH]
-                self.assertEqual([path for _, path, _ in self.stub.requests], read)
+                self.assertEqual([path for _, path, _ in self.stub.requests], [PULL_PATH])
                 self.assertIn(f"Self-test: passed. The push was not reviewed ({reason})", result.summary)
                 notice = f"::notice title=Push not reviewed::The settle wait skipped the push ({reason})"
                 self.assertIn(notice, result.stdout)
@@ -710,40 +680,7 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
     def test_a_skip_fails_when_the_pull_request_is_not_in_the_state_it_names(self):
         for reason in SETTLED_STATE:
             with self.subTest(reason=reason):
-                # An unchanged push's pull request is the one state the others are not in.
-                result = self.settled(reason, SUPERSEDED_ONLY if reason == "diff-unchanged" else UNSETTLED)
-                self.assert_failed(result, f"skipped the push as {reason}")
-
-    def test_an_unchanged_skip_fails_when_the_pull_request_was_made_a_draft_or_closed(self):
-        for pull in ({**UNSETTLED, "draft": True}, {**UNSETTLED, "state": "closed"}):
-            with self.subTest(pull=pull):
-                self.assert_failed(self.settled("diff-unchanged", pull), "skipped the push as diff-unchanged")
-
-    def test_an_unchanged_skip_passes_for_a_push_that_can_leave_the_pull_request_as_it_was(self):
-        for push, compared in UNCHANGED_PUSHES.items():
-            with self.subTest(push=push):
-                self.assert_passed(self.settled("diff-unchanged", SETTLED_STATE["diff-unchanged"], compared))
-
-    def test_an_unchanged_skip_fails_for_new_commits_that_change_files(self):
-        # Plain commits on top of the commit before the push, none a merge, that change a file: the pull request's
-        # merge base cannot have moved, so what it adds and removes changed. The settle job skipped a code push.
-        for parents in ((1,), (1, 1)):
-            with self.subTest(parents=parents):
-                compared = comparison("ahead", [CHANGED_FILE], parents=parents)
-                result = self.settled("diff-unchanged", SETTLED_STATE["diff-unchanged"], compared)
-                self.assert_failed(result, "skipped the push as diff-unchanged, but the push added")
-
-    def test_an_unchanged_skip_fails_when_the_comparison_cannot_be_read(self):
-        for compared in ((404, "{}"), (200, "not json"), (200, "[]"), (200, json.dumps({"status": "odd"}))):
-            with self.subTest(compared=compared):
-                result = self.settled("diff-unchanged", SETTLED_STATE["diff-unchanged"], compared)
-                self.assert_failed(result, f"commit {BEFORE} with commit {PUSHED}")
-
-    def test_an_unchanged_skip_fails_without_the_commit_before_the_push(self):
-        for value in ("", "0" * 40, "not-a-commit"):
-            with self.subTest(value=value):
-                result = self.settled("diff-unchanged", SETTLED_STATE["diff-unchanged"], BEFORE_COMMIT=value)
-                self.assert_failed(result, "BEFORE_COMMIT")
+                self.assert_failed(self.settled(reason, UNSETTLED), f"skipped the push as {reason}")
 
     def test_a_skip_fails_when_the_pull_request_cannot_be_read(self):
         for reason in SETTLED_STATE:
@@ -793,6 +730,154 @@ class GivenAPushThatTheSettleWaitSkipped(VerifyTest):
                 result = self.verify(EVENT_ACTION=action, DECISION=skip)
                 self.assert_failed(result, "decided not to request a review (superseded)")
 
+
+
+BEFORE = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+REVIEWED = "4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"
+REVIEW_AGENT = "cipherstash-agent"
+REVIEWS_PATH = "/repos/cipherstash/example/pulls/42/reviews?per_page=100&page={page}"
+REVIEWS_1 = REVIEWS_PATH.format(page=1)
+
+
+def compare_path(start, end):
+    return f"/repos/cipherstash/example/compare/{start}...{end}"
+
+
+# The pull request at the commit after the push, still open and ready, against main.
+OPEN_PULL = {"state": "open", "draft": False, "head": {"sha": PUSHED}, "base": {"ref": "main"}}
+# The pull request's one edit as the review agent reviewed it, and after a clean rebase moved it down 4 lines.
+EDIT = "@@ -10,6 +10,7 @@ def rotate():\n     key = load()\n+    check(key)\n     return key\n"
+EDIT_MOVED_DOWN = EDIT.replace("@@ -10,6 +10,7 @@", "@@ -14,6 +14,7 @@")
+EDIT_CHANGED = EDIT_MOVED_DOWN.replace("+    check(key)", "+    check(key, strict=True)")
+# What the commit before and after the push compare as, for a rebase: the step does not rely on it.
+REBASED = (200, json.dumps({"status": "diverged", "total_commits": 1, "commits": [], "files": []}))
+
+
+def review(commit=BEFORE, login=REVIEW_AGENT, named=None):
+    """A review by login, posted on commit, whose attestation names named (commit's first 7 characters by default)."""
+    body = f"## Review attestation\n\nReviewed `{(named or commit)[:7]}` · posted from Claude Code\n"
+    return {"id": 1, "user": {"login": login}, "body": body, "commit_id": commit}
+
+
+def changes(*files):
+    return (200, json.dumps({"status": "ahead", "files": list(files)}))
+
+
+def edit(patch, **fields):
+    return {"filename": "src/keys.py", "status": "modified", "sha": "5" * 40, "patch": patch, **fields}
+
+
+class GivenAnUnchangedPushThatTheSettleWaitSkipped(VerifyTest):
+    """A push the settle wait skipped as diff-unchanged passes only when what the skip implies holds: the review
+    agent's last review attestation names the commit before the push or an ancestor of it, and the pull request adds
+    and removes the same lines there as at the commit after the push, line numbers aside. The pull request's state
+    now is not checked, because a push, a draft or a close after the settle job's read leaves it, so a correct skip
+    would fail."""
+
+    def unchanged(self, pull=OPEN_PULL, reviews=None, at_reviewed=None, at_head=None, extra=(), **overrides):
+        reviews = (review(),) if reviews is None else reviews
+        skip = json.dumps({"decision": "skip", "reason": "diff-unchanged"})
+        env = {
+            "EVENT_ACTION": "synchronize",
+            "SENT": "",
+            "DECISION": skip,
+            "SETTLE_DECISION": skip,
+            "PULL_REQUEST_NUMBER": "42",
+            "PUSHED_COMMIT": PUSHED,
+            "BEFORE_COMMIT": BEFORE,
+            "REVIEW_AGENT": REVIEW_AGENT,
+            **overrides,
+        }
+        reviewed = reviews[-1]["commit_id"] if reviews else BEFORE
+        routes = {
+            PULL_PATH: (200, json.dumps(pull)),
+            REVIEWS_1: (200, json.dumps(list(reviews))),
+            compare_path("main", reviewed): at_reviewed or changes(edit(EDIT)),
+            compare_path("main", PUSHED): at_head or changes(edit(EDIT_MOVED_DOWN)),
+            compare_path(BEFORE, PUSHED): REBASED,
+            **dict(extra),
+        }
+        return self.verify(routes=routes, **env)
+
+    def test_a_clean_rebase_passes(self):
+        result = self.unchanged()
+        self.assert_passed(result)
+        self.assertIn("Self-test: passed. The push was not reviewed (diff-unchanged)", result.summary)
+
+    def test_a_correct_skip_passes_whatever_the_pull_request_did_since(self):
+        # A newer push, a draft or a close after the settle job's read does not make its skip wrong.
+        moved_on = (
+            {**OPEN_PULL, "head": {"sha": NEWER}},
+            {**OPEN_PULL, "draft": True},
+            {**OPEN_PULL, "state": "closed"},
+        )
+        for pull in moved_on:
+            with self.subTest(pull=pull):
+                self.assert_passed(self.unchanged(pull=pull))
+
+    def test_a_push_that_changes_what_the_pull_request_adds_or_removes_fails(self):
+        # A rebase or a merge that also changed code: what the settle job should have sent, whatever the commits.
+        renamed = edit(EDIT_MOVED_DOWN, filename="src/rotation.py", status="renamed", previous_filename="src/keys.py")
+        binary = {"filename": "logo.png", "status": "modified", "sha": "6" * 40}
+        for name, at_head in (
+            ("a changed line", changes(edit(EDIT_CHANGED))),
+            ("another file", changes(edit(EDIT_MOVED_DOWN), edit("@@ -1 +1 @@\n-a\n+b\n", filename="src/other.py"))),
+            ("a rename", changes(renamed)),
+            ("a binary file", changes(edit(EDIT_MOVED_DOWN), binary)),
+            ("no change at all", changes()),
+        ):
+            with self.subTest(push=name):
+                result = self.unchanged(at_head=at_head)
+                self.assert_failed(result, "skipped the push as diff-unchanged, but the pull request's changes")
+
+    def test_an_attestation_naming_an_ancestor_of_the_commit_before_the_push_passes(self):
+        behind = (200, json.dumps({"status": "behind", "files": []}))
+        result = self.unchanged(reviews=(review(REVIEWED),), extra=((compare_path(BEFORE, REVIEWED), behind),))
+        self.assert_passed(result)
+
+    def test_an_attestation_naming_a_commit_that_is_not_an_ancestor_fails(self):
+        for status in ("ahead", "diverged"):
+            with self.subTest(status=status):
+                answer = (200, json.dumps({"status": status, "files": []}))
+                result = self.unchanged(reviews=(review(REVIEWED),), extra=((compare_path(BEFORE, REVIEWED), answer),))
+                self.assert_failed(result, f"not the commit before the push, {BEFORE}, or an ancestor of it")
+
+    def test_no_usable_attestation_fails(self):
+        for name, reviews in (
+            ("no reviews", ()),
+            ("by another account", (review(login="octocat"),)),
+            ("not an attestation", ({**review(), "body": "Looks good"},)),
+            ("naming another commit than it was posted on", (review(named=REVIEWED),)),
+            ("a later review without one", (review(), {**review(), "body": "Looks good"}, review(login="octocat"))),
+        ):
+            with self.subTest(reviews=name):
+                if name == "a later review without one":
+                    self.assert_passed(self.unchanged(reviews=reviews))
+                    continue
+                self.assert_failed(self.unchanged(reviews=reviews), "no review attestation by @cipherstash-agent")
+
+    def test_a_comparison_or_the_reviews_that_cannot_be_read_fails(self):
+        many = changes(*[edit("@@ -1 +1 @@\n-a\n+b\n", filename=f"f{n}.py") for n in range(300)])
+        for name, extra in (
+            ("reviews", ((REVIEWS_1, (404, "{}")),)),
+            ("reviews not a list", ((REVIEWS_1, (200, "{}")),)),
+            ("at the reviewed commit", ((compare_path("main", BEFORE), (404, "{}")),)),
+            ("at the commit after the push", ((compare_path("main", PUSHED), (200, "not json")),)),
+            ("a cut-off list of files", ((compare_path("main", PUSHED), many),)),
+            ("an unreadable hunk header", ((compare_path("main", PUSHED), changes(edit("@@ x @@\n+a\n"))),)),
+        ):
+            with self.subTest(answer=name):
+                result = self.unchanged(extra=extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(len(result.errors()), 1, result.stdout + result.stderr)
+
+    def test_without_the_commit_before_the_push_or_the_review_agent_fails(self):
+        for name, value in (
+            ("BEFORE_COMMIT", ""), ("BEFORE_COMMIT", "0" * 40), ("BEFORE_COMMIT", "not-a-commit"),
+            ("REVIEW_AGENT", ""), ("REVIEW_AGENT", "not a login"),
+        ):
+            with self.subTest(name=name, value=value):
+                self.assert_failed(self.unchanged(**{name: value}), name)
 
 class GivenTheRunIsNotKnown(VerifyTest):
     def test_without_the_runs_details_the_step_fails_without_reading_comments(self):

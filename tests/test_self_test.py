@@ -400,6 +400,13 @@ class SelfTestWorkflowTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"github.event.requested_reviewer.login == '{agent}'", value(f".jobs.{job}.if"))
 
+    def test_the_verify_step_reads_the_attestations_of_the_review_workflows_review_agent(self):
+        # A diff-unchanged skip is checked against this login's last review attestation, so it must be the login the
+        # review workflow's settle job compared with: its review-agent input, which the review job leaves as it is.
+        agent = _yq('.on.workflow_call.inputs."review-agent".default').strip()
+        self.assertNotIn("review-agent", value(".jobs.review.with // {} | keys | .[]"))
+        self.assertEqual(value('.jobs.verify.steps[] | select(.id == "verify") | .env.REVIEW_AGENT'), agent)
+
     def test_the_verify_job_waits_for_the_review_job_and_only_reads(self):
         self.assertEqual(value(".jobs.verify.needs"), "review")
         self.assertEqual(value(".jobs.verify.if"), "${{ !cancelled() && needs.review.result != 'skipped' }}")
