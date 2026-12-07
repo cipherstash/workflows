@@ -44,8 +44,6 @@ They go after the request's fixed text, in a block marked as data from the reque
 Once the request is sent, the comment gets a 👀 reaction, so the requester knows it was received.
 A 👀 means the request was sent. No 👀 usually means it was not: the comment was not a command, its author is not a team member, the pull request is closed, the request failed, or a newer request for the same pull request replaced this one while it was still waiting to send (see `concurrency` below). But a request that was sent can also end without a 👀 if adding the reaction failed, and that looks the same, so check the run to be sure.
 
-Punctuation straight after `review`, as in `@cipherstash-agent review!`, means the comment is not a command, and it is ignored without any message. Put a space or a new line after `review`.
-
 #### Choosing the comment command
 
 The `comment-command` input sets the text that starts a comment command, in place of `@<review-agent> review`.
@@ -70,14 +68,8 @@ A team member then comments:
 
 and one review request is sent with the instructions `Focus on retries`. The command alone, `@project-helper inspect`, also works, with no instructions.
 
-- The command is matched as literal text at the start of the comment's first line. Case is ignored only for the ASCII letters A to Z: `@Project-Helper` matches `@project-helper`, but `@Ärger` does not match `@ärger`. Punctuation in it is matched as it is, never as a pattern, so `/review?` matches only `/review?`.
-- Any run of spaces and tabs in the comment matches a space in the command, as with the default command: with `@project-helper inspect`, the comment `@project-helper  inspect` (two spaces) is a command.
-- The command must be followed by a space, a tab or the end of the line. With `@project-helper inspect`, the comments `@project-helper inspection` and `@project-helper inspect!` are not commands.
-- The other rules do not change: a quoted, indented or fenced command, or one after other text such as `Thanks! @project-helper inspect`, is not a command, and anything after the command is the instructions.
-- Leading and trailing whitespace in the input is ignored. Empty, the default, keeps `@<review-agent> review`.
-- The command must fit on one line. A command with a line break in it, for example from a multi-line YAML value, makes every pull request comment end as `comment-command-invalid`, and the run shows an error.
-- Once a command is set, `@<review-agent> review` is no longer a command in that repository.
-- It changes only the command's text. The review agent is still the `review-agent` input: its own comments, and comments by bots, still never request a review, and the commenter must still be a team member.
+- A set command replaces `@<review-agent> review` in that repository. Empty, the default, keeps it.
+- The command must fit on one line. A line break in it makes every comment skip as `comment-command-invalid`, and the run shows an error.
 
 Use a command that ordinary comments do not start with, because every comment that starts with it asks for a review.
 
