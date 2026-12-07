@@ -3,7 +3,8 @@
 # The reusable workflow's decide job checks out this repository at the commit the caller pinned and runs this file,
 # and request-decision/test runs it against the saved cases, so the tests run exactly what ships.
 #
-# Input: {event_name, event, review_agent, membership, run_url}, where membership is null before a lookup, or "member",
+# Input: {event_name, event, review_agent, comment_command, membership, run_url}, where comment_command, which may be
+# missing or empty, is the comment command the caller chose, membership is null before a lookup, or "member",
 # "not-member" or "lookup-failed" after one, and run_url, which may be missing, is the link to the workflow run that
 # sends the request: a run's link, or a run attempt's (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
 #   {"decision": "skip", "reason": "<code>"}
@@ -130,26 +131,53 @@ def push:
     else gate_author($pr; $fire)
     end;
 
-# A comment command's first line, ignoring case, is "@<review agent>", whitespace, then "review", followed by
-# whitespace or the end of the line. The line may not start with whitespace, so a command quoted with ">",
-# indented as code or inside a fenced code block (whose first line is the fence) does not count. Returns the
-# comment after "review" (the rest of the first line and every later line, with Windows line endings made
-# plain), or null when the comment is not a command.
+# The comment command the caller configured, with surrounding whitespace trimmed, or null when none is configured
+# (the input is missing, not a string, or blank): the comment command is then "@<review agent> review".
+def configured_command:
+  .comment_command
+  | if type == "string" then sub("\\A\\s+"; "") | sub("\\s+\\z"; "") else "" end
+  | if . == "" then null else . end;
+
+# A configured command with a line break in it can never match a comment's first line, and it still replaces the
+# default command, so every comment would silently be not-a-command.
+def configured_command_invalid: configured_command | . != null and test("[\r\n]");
+
+# The comment command's words, lowercased: the configured command, or "@<review agent> review" without one. Null
+# when there is no command at all (no configured command and no review agent).
+def command_words:
+  (configured_command
+    // (if (.review_agent // "") == "" then null else "@" + .review_agent + " review" end))
+  | if . == null then null else ascii_downcase | [splits("[ \t]+")] end;
+
+# A comment command's first line starts with the command's words, ignoring the case of ASCII letters only, with any
+# run of spaces and tabs between them, followed by a space, a tab or the end of the line. Each word is matched as
+# literal text, punctuation included, never as a pattern. The default and a configured command are matched the same
+# way. The line may not start with whitespace, so a command quoted with ">", indented as code or inside a fenced code
+# block (whose first line is the fence) does not count. Returns the comment after the command (the rest of the first
+# line and every later line, with Windows line endings made plain), or null when the comment is not a command.
 def command_rest:
   ((.event.comment.body // "") | gsub("\r\n"; "\n") | split("\n")) as $lines
   | ($lines[0] // "" | rtrimstr("\r")) as $line
-  | ("@" + (.review_agent // "" | ascii_downcase)) as $prefix
-  | if $prefix != "@" and ($line | ascii_downcase | startswith($prefix))
-    then $line[($prefix | length):]
-      | (capture("^(?<command>[ \t]+review)(?:[ \t]|$)"; "i").command // null) as $command
-      | if $command == null then null else ([.[($command | length):]] + $lines[1:] | join("\n")) end
-    else null
+  | command_words as $words
+  | if $words == null then null
+    else
+      # The lowercased line after the command, or null. ascii_downcase keeps the length, so the rest's length gives
+      # the same place in the line as written.
+      reduce range(0; $words | length) as $i ($line | ascii_downcase;
+        if . == null then null
+        elif $i > 0 and (test("\\A[ \t]") | not) then null
+        else (if $i > 0 then sub("\\A[ \t]+"; "") else . end) | if startswith($words[$i]) then .[($words[$i] | length):] else null end
+        end)
+      | if . == null then null
+        elif test("\\A(?:[ \t]|\\z)") then [$line[(($line | length) - length):]] + $lines[1:] | join("\n")
+        else null
+        end
     end;
 
 # Comment command: a new comment on a pull request (drafts and forks included: the routine reviews by URL, and
 # no pull request code runs here). The requester is the comment's author. Comments by bots and by the review
 # agent are skipped before any lookup, so a review that mentions the agent cannot start another. Instructions
-# are the comment after "review", trimmed and capped, and go after the fixed text as a marked block of data.
+# are the comment after the command, trimmed and capped, and go after the fixed text as a marked block of data.
 def comment_command:
   .event.issue as $issue
   | .event.comment as $comment
@@ -175,6 +203,7 @@ def comment_command:
         end
     ) as $fire
   | if .event.action != "created" or $issue.pull_request == null then skip("not-a-review-request")
+    elif configured_command_invalid then skip("comment-command-invalid")
     elif $rest == null then skip("not-a-command")
     # A closed (or merged) pull request is not reviewed. Checked after the command match, so an ordinary comment
     # on one is still not-a-command, and before the author checks, so no lookup is made.
