@@ -13,9 +13,9 @@ TOKEN_STEP = '.jobs.decide.steps[] | select(.id == "app-token")'
 
 
 class MembershipAppTest(unittest.TestCase):
-    def test_the_workflow_takes_the_client_id_as_a_required_input(self) -> None:
+    def test_the_workflow_takes_the_client_id_as_an_input(self) -> None:
+        # Optional, because owner authorization needs no App: see tests/test_authorization.py.
         self.assertEqual(_yq('.on.workflow_call.inputs."app-client-id".type').strip(), "string")
-        self.assertEqual(_yq('.on.workflow_call.inputs."app-client-id".required').strip(), "true")
 
     def test_the_workflow_no_longer_takes_an_app_id_secret(self) -> None:
         self.assertEqual(
