@@ -25,11 +25,13 @@ TIMEOUT_SECONDS = 10
 # Seconds one request may take in all, however slowly the answer arrives.
 TOTAL_SECONDS = 30
 
+# Every GitHub listing the steps read (reviews, events, comments, reactions) is read this many items to a page.
+PAGE_SIZE = 100
+
 # What the settle job's unchanged-push check and the self-test's check of it both read, so the two cannot drift apart.
 # The most of a comparison's body that is read. A larger answer is not a complete one.
 MAX_COMPARISON_BYTES = 32 * 1024 * 1024
-# Listings are read 100 to a page; this many pages of a pull request's reviews is the most read.
-PAGE_SIZE = 100
+# The most pages of a pull request's reviews that are read.
 MAX_REVIEW_PAGES = 5
 # GitHub lists at most this many files in a comparison, so a list this long may have been cut off.
 MAX_FILES = 300

@@ -56,7 +56,7 @@ class SettleJobTest(unittest.TestCase):
         job = _yq(".jobs.settle | tojson")
         self.assertNotIn("secrets.", job)
         self.assertNotIn("secrets[", job)
-        # Its only token is the job's own, which the permissions above limit.
+        # Its only token is the job's own, which the job's permissions limit (see tests/test_permissions.py).
         self.assertEqual(step_field("settle", "check", ".env.GITHUB_TOKEN"), "${{ github.token }}")
 
     def test_it_has_no_concurrency_group_so_nothing_is_cancelled_or_kept_waiting(self):
