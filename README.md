@@ -17,12 +17,12 @@ It handles these trigger events.
 A trigger event that passes the checks becomes a review request, which is sent to the trigger endpoint.
 The review request names its trigger event as its kind, such as `opened` or `marked-ready`.
 
-**Opened**: a non-draft pull request opened or reopened.
+**Opened**: a non-draft pull request opened or reopened, or a draft too when the `review-drafts` input is true (see [Reviewing drafts when they are opened](#reviewing-drafts-when-they-are-opened)).
 
 **Marked ready**: a draft marked ready for review.
 
 Opened and Marked ready follow the same rules.
-They skip drafts, pull requests from bots, and pull requests from forks, including deleted forks.
+They skip drafts (Opened only when `review-drafts` is false, the default), pull requests from bots, and pull requests from forks, including deleted forks.
 They review a pull request only if its author is a team member.
 A pull request opened by the review agent is reviewed without a membership check, because the agent opens most pull requests.
 
@@ -204,6 +204,28 @@ The input chooses only among the events the caller's `on:` block delivers. A reu
 The input works the same with owner authorization.
 Pin a release that has the `trigger-events` input before setting it: GitHub refuses to start a caller that passes an input the workflow does not have.
 
+#### Reviewing drafts when they are opened
+
+Opened skips drafts by default, so work in progress is not reviewed.
+To review a draft when it is opened or reopened, set the `review-drafts` input to `true` in the calling job's `with:`:
+
+```yaml
+jobs:
+  review:
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@<commit> # a release with the review-drafts input
+    with:
+      routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
+      review-drafts: true
+```
+
+- A draft opened or reopened is then reviewed under the same rules as any other opening: its author must be a team member, and drafts from bots and from forks are still skipped.
+- A draft reviewed when it is opened is reviewed again when it is marked ready, by Marked ready, unless the repository turns off Marked ready by leaving `marked-ready` out of the `trigger-events` input. So by default a draft gets an early review when it is opened and a full review when it is finished.
+- Marked ready does not change. Pushes to a draft are still never reviewed.
+- The comment command and Requested reviewer work on drafts whatever `review-drafts` says.
+- The example caller's `if:` already lets every opening of a draft through, so nothing else changes.
+- The caller must pin a release that has the `review-drafts` input. GitHub refuses to start a caller that passes an input the workflow does not have.
+
 #### Turning on Push reviews
 
 Push reviews are off unless the caller asks for them.
@@ -254,7 +276,7 @@ The routine settings, `CLAUDE_ROUTINE_TRIGGER_ID` and `CLAUDE_ROUTINE_TOKEN`, ar
 
 Every trigger event works as for an organisation's repository, with the owner in place of a team member:
 
-- **Opened** and **Marked ready** review a pull request whose author is the owner. A pull request opened by the review agent is still reviewed, and drafts, bots' pull requests and forks are still skipped.
+- **Opened** and **Marked ready** review a pull request whose author is the owner. A pull request opened by the review agent is still reviewed, and drafts, bots' pull requests and forks are still skipped. With `review-drafts: true`, Opened reviews the owner's drafts too.
 - **Comment command**: the owner's comment whose first line starts with the default `@cipherstash-agent review`.
 - **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped.
 - **Push**, when the caller lists `synchronize` (see [Turning on Push reviews](#turning-on-push-reviews)): commits pushed to a pull request whose author is the owner, or the review agent. Drafts, closed pull requests, forks, and bots' pull requests and pushes are still skipped.
@@ -311,6 +333,7 @@ As for any caller, the comment command works only once this file is on the defau
 | `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
 | `comment-command` | no | empty | The text that starts a comment command, such as `@project-helper inspect`. Empty keeps `@<review-agent> review`. See [Choosing the comment command](#choosing-the-comment-command). |
 | `trigger-events` | no | empty | The trigger events the repository accepts, a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and case. Empty accepts every trigger event. A trigger event left out is skipped as `trigger-event-off`; a name that is not a trigger event skips every event as `trigger-events-invalid`. See [Choosing the trigger events](#choosing-the-trigger-events). |
+| `review-drafts` | no | `false` | Whether Opened reviews a draft when it is opened or reopened. `false` skips drafts as `draft`. A draft reviewed when it is opened is reviewed again when it is marked ready. See [Reviewing drafts when they are opened](#reviewing-drafts-when-they-are-opened). |
 
 `CLAUDE_ROUTINE_TOKEN` is required.
 `CLAUDE_REVIEW_APP_PRIVATE_KEY` is needed for `team` authorization and not used with `owner` authorization.
@@ -371,6 +394,7 @@ One JSON object:
 | `comment_command` | Optional. The comment command the caller chose, from the `comment-command` input. Missing, not a string, or blank after trimming means `@<review_agent> review`. |
 | `trigger_events` | Optional. The trigger events the caller accepts, from the `trigger-events` input. Missing, not a string, or only spaces accepts every trigger event. |
 | `authorization` | Optional. `"team"` or `"owner"`, from the workflow's `authorization` input. Missing means `"team"`. |
+| `review_drafts` | Optional. `true` when Opened reviews drafts, from the workflow's `review-drafts` input. Anything else, or missing, means `false`. |
 | `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. Not read with `"owner"` authorization. |
 | `run_url` | Optional. The link to the workflow run that sends the request, either a run's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890`, or a run attempt's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890/attempts/2`. The `decide` job sets the attempt's link from the runner's `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. |
 
@@ -417,7 +441,7 @@ Exactly one of:
 | `comment-command-invalid` | A new pull request comment, when the `comment-command` input has a line break in it, so no comment can match it. The run shows an error. |
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
 | `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
-| `draft` | The pull request is a draft. Only Opened, Marked ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
+| `draft` | The pull request is a draft. Only Opened (when `review_drafts` is not `true`), Marked ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
 | `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead, unless it is itself skipped, such as a bot's push. Ends green. |
 | `diff-unchanged` | Push only: after the settle wait, the pull request adds and removes the same lines, at the same places, as at the commit the review agent's last review attestation names, such as after a clean rebase, a clean merge of the base branch or an empty commit. See [Unchanged pushes](#unchanged-pushes). Ends green. |
 | `settle-check-failed` | Push only: after the settle wait, whether the push was superseded could not be checked. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave an answer that is malformed or larger than 1 MiB; or the `settle-minutes` input is not a whole number from 0 to 30; or the `settle` job could not check out or run its step file. The request is not sent, and the run shows an error. |

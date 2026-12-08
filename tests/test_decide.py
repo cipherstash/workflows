@@ -7,6 +7,8 @@ from harness import README, ROOT, RUN_URL, _yq, readme_after, run_decide, step_f
 
 CASES = ROOT / "request-decision" / "cases"
 CASE = CASES / "opened-review-agent-author-fires-without-lookup"
+# A team member's draft, opened, before the membership lookup.
+DRAFT_CASE = CASES / "opened-draft-skips"
 # A team member's pull request comment, before the membership lookup.
 COMMENT_CASE = CASES / "comment-command-looks-up-membership"
 
@@ -128,6 +130,31 @@ class TheReadmeTriggerEventsTest(unittest.TestCase):
     def test_says_how_to_turn_on_push(self):
         self.assertIn("`synchronize`", self.section)
         self.assertIn("`push`", self.section)
+
+
+class GivenADraftOpened(unittest.TestCase):
+    def decide(self, **env):
+        event = json.loads((DRAFT_CASE / "input.json").read_text(encoding="utf-8"))["event"]
+        result = run_decide(event, "pull_request", **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.outputs["decision"])
+
+    def test_with_review_drafts_it_asks_for_a_membership_lookup(self):
+        self.assertEqual(self.decide(REVIEW_DRAFTS="true"), {"decision": "lookup", "requester": "octocat"})
+
+    def test_without_review_drafts_it_skips_as_a_draft(self):
+        for env in ({}, {"REVIEW_DRAFTS": ""}, {"REVIEW_DRAFTS": "false"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.decide(**env), {"decision": "skip", "reason": "draft"})
+
+    def test_the_step_reads_review_drafts_from_the_input(self):
+        self.assertEqual(step_field("decide", "first", ".env.REVIEW_DRAFTS"), "${{ inputs.review-drafts }}")
+
+    def test_the_input_is_an_optional_boolean_false_by_default(self):
+        inputs = '.on.workflow_call.inputs."review-drafts"'
+        self.assertEqual(_yq(f"{inputs}.type").strip(), "boolean")
+        self.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
+        self.assertEqual(_yq(f"{inputs}.default").strip(), "false")
 
 
 if __name__ == "__main__":

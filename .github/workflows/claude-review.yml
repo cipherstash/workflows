@@ -19,10 +19,11 @@
 #
 # Trigger events, and the kind each review request names, as with team authorization; with owner authorization, the
 # repository's owner takes the place of a team member, and no membership lookup is made:
-#   Opened (kind opened): a non-draft pull request opened or reopened. Marked ready (kind marked-ready): a draft
-#     marked ready for review. Both follow the same rules: drafts, bots' pull requests, forks and deleted forks are
-#     skipped, and so is a pull request whose author is not a team member. A pull request opened by the review
-#     agent is reviewed without a membership lookup.
+#   Opened (kind opened): a non-draft pull request opened or reopened, or a draft too when the `review-drafts` input is
+#     true. Marked ready (kind marked-ready): a draft marked ready for review. Both follow the same rules: drafts
+#     (for Opened, only when `review-drafts` is false), bots' pull requests, forks and deleted forks are skipped, and so
+#     is a pull request whose author is not a team member. A pull request opened by the review agent is reviewed
+#     without a membership lookup.
 #   Comment command: a team member's new pull request comment whose first line starts with the `comment-command` input,
 #     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is
 #     passed on as instructions, and the comment gets a 👀 reaction once the request is sent. Comments by bots and by the
@@ -80,6 +81,11 @@ on:
         description: The trigger events this repository accepts, as a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and the case of ASCII letters, such as `opened, comment-command, requested-reviewer`. A trigger event left out skips as `trigger-event-off` before any membership lookup. A name that is not a trigger event skips every event as `trigger-events-invalid`, and the run shows an error. Empty (the default) accepts every trigger event the caller's `on:` block delivers.
         type: string
         default: ""
+      review-drafts:
+        description: Whether Opened reviews a draft when it is opened or reopened, under the same rules as any other opening. False (the default) skips drafts as `draft`. Marked ready, the comment command and Requested reviewer are not changed. A draft reviewed when it is opened is reviewed again when it is marked ready.
+        type: boolean
+        required: false
+        default: false
     secrets:
       CLAUDE_ROUTINE_TOKEN:
         description: The code-review routine's bearer token.
@@ -150,6 +156,8 @@ jobs:
           COMMENT_COMMAND: ${{ inputs.comment-command }}
           TRIGGER_EVENTS: ${{ inputs.trigger-events }}
           AUTHORIZATION: ${{ inputs.authorization }}
+          # "true" or "false". Anything else, or nothing, is false.
+          REVIEW_DRAFTS: ${{ inputs.review-drafts }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
           # The request decision's jq program, from this repository's checkout.
           REQUEST_DECISION_FILE: ${{ env.WORKFLOW_FILES }}/request-decision/decision.jq
@@ -171,9 +179,10 @@ jobs:
             --arg comment_command "${COMMENT_COMMAND:-}" \
             --arg trigger_events "${TRIGGER_EVENTS:-}" \
             --arg authorization "$AUTHORIZATION" \
+            --arg review_drafts "${REVIEW_DRAFTS:-}" \
             --arg run_url "$run_url" \
             --slurpfile event "$GITHUB_EVENT_PATH" \
-            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, trigger_events: $trigger_events, authorization: $authorization, membership: null, run_url: $run_url}' >"$request"
+            '{event_name: $event_name, event: $event[0], review_agent: $review_agent, comment_command: $comment_command, trigger_events: $trigger_events, authorization: $authorization, review_drafts: ($review_drafts == "true"), membership: null, run_url: $run_url}' >"$request"
           # Writes one step output. A random delimiter makes any value safe, even one with a newline in it.
           output() {
             local delimiter
