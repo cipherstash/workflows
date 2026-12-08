@@ -33,7 +33,7 @@ settle-check-failed skip first, so that if anything below breaks, that skip is w
 Inputs, all environment variables: GITHUB_TOKEN (the job's token, which can only read pull requests, issues, actions and
 the repository's contents), DECISION (the decide job's decision), SETTLE_MINUTES (the settle wait), REVIEW_AGENT (the
 review agent's login), PUSH_REVIEW_LIMIT, WORKFLOW_REF (the calling workflow's github.workflow_ref), RUN_ID (this run)
-and the runner's GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
+and the runner's GITHUB_RUN_ATTEMPT, GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_OUTPUT and GITHUB_STEP_SUMMARY.
 Python's standard library only (3.10 features); tests/test_settle.py and tests/test_push_review_limit.py run this
 file.
 """
@@ -644,10 +644,13 @@ def needs_jobs(run: dict[str, Any], number: int) -> bool:
     return bool(run["event"] == "issue_comment")
 
 
-def sent_request(token: str, repository: str, run: dict[str, Any], number: int, deadline: float) -> str | None:
-    """What the run sent for the pull request, from its jobs in every attempt: "push" for a Push request the routine
-    trigger accepted, "person" for an accepted Ready, comment command or requested reviewer request, or None for
-    nothing. Raises LimitCheckFailed when the jobs cannot say."""
+def sent_request(
+    token: str, repository: str, run: dict[str, Any], number: int, deadline: float, before_attempt: int | None = None
+) -> list[str]:
+    """What each attempt of the run sent for the pull request, newest attempt first, from its jobs in every attempt:
+    "push" for a Push request the routine trigger accepted, and "person" for an accepted Ready, comment command or
+    requested reviewer request. An attempt that sent nothing for the pull request is left out. Given before_attempt,
+    only the attempts before it are read. Raises LimitCheckFailed when the jobs cannot say."""
     what = f"the jobs of run {run['id']}"
     path = f"/repos/{repository}/actions/runs/{run['id']}/jobs?filter=all&per_page={PAGE_SIZE}"
     answer = get_json(token, path, what, deadline)
@@ -658,54 +661,82 @@ def sent_request(token: str, repository: str, run: dict[str, Any], number: int, 
         and isinstance(total, int)
         and total <= len(jobs)
         and all(
-            isinstance(job, dict) and isinstance(job.get("name"), str) and isinstance(job.get("status"), str)
+            isinstance(job, dict)
+            and isinstance(job.get("name"), str)
+            and isinstance(job.get("status"), str)
+            and isinstance(job.get("run_attempt", 1), int)
+            and not isinstance(job.get("run_attempt", 1), bool)
             for job in jobs
         )
     ):
         raise LimitCheckFailed(f"Cannot read {what}: GitHub's answer was not a whole list of jobs")
-    fired = False
-    found: str | None = None
+    fired: set[int] = set()
+    recorded: set[int] = set()
+    found: dict[int, str] = {}
     for job in jobs:
+        attempt = job.get("run_attempt", 1)
+        if before_attempt is not None and attempt >= before_attempt:
+            continue
         # Inside a reusable workflow, GitHub names a job "<calling job's name> / <job's name>".
         name = job["name"].rsplit(" / ", 1)[-1]
         finished = job["status"] == "completed"
         if name == "fire" and finished and job.get("conclusion") == "success":
-            fired = True
-        if not name.startswith(SENT_PREFIX) or (finished and job.get("conclusion") == "skipped"):
+            fired.add(attempt)
+        if not (name.startswith(SENT_PREFIX) or name == "record"):
+            continue
+        if finished:
+            recorded.add(attempt)
+        if finished and job.get("conclusion") == "skipped":
             continue
         sent = SENT_JOB.fullmatch(name)
+        # A record job named for another pull request says nothing about this one, finished or not.
+        if sent is not None and int(sent.group(2)) != number:
+            recorded.add(attempt)
+            continue
         if not finished or job.get("conclusion") != "success" or sent is None:
             raise LimitCheckFailed(f"Cannot tell from {what} whether its review request was sent")
-        if int(sent.group(2)) == number:
-            found = "push" if sent.group(1) == "push" else "person"
-    if found is None and fired and run.get("status") != "completed":
-        # The fire job finished, but the record job that says whether the request was sent has not yet.
+        found[attempt] = "push" if sent.group(1) == "push" else "person"
+    if run.get("status") != "completed" and fired - recorded:
+        # A fire job finished, but no record job has yet said whether the request was sent, or that it was for another
+        # pull request.
         raise LimitCheckFailed(f"Cannot tell from {what} whether its review request was sent")
-    return found
+    return [found[attempt] for attempt in sorted(found, reverse=True)]
+
+
+def current_attempt() -> int:
+    """This run's attempt, from the runner's GITHUB_RUN_ATTEMPT. Raises LimitCheckFailed when it is not a whole
+    number from 1."""
+    text = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if not WHOLE_NUMBER.fullmatch(text) or int(text) < 1:
+        raise LimitCheckFailed("Cannot tell this run's attempt: GITHUB_RUN_ATTEMPT is not a whole number from 1")
+    return int(text)
 
 
 def count_push_requests(
     token: str, number: int, opened: str, limit: int, workflow_ref: str, run_id: str
 ) -> tuple[int, str | None]:
-    """How many Push requests the calling workflow's earlier runs sent for the pull request since a person last asked
-    for a review, counting no further than limit, and when the oldest run counted was created."""
+    """How many Push requests the calling workflow's runs sent for the pull request since a person last asked for a
+    review, counting no further than limit, and when the oldest run counted was created. Each attempt of a run counts
+    on its own. This run counts only its earlier attempts, so a re-run counts what the attempts before it sent."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     workflow = calling_workflow(workflow_ref, repository)
+    attempt = current_attempt()
     deadline = time.monotonic() + COUNT_SECONDS
     count, oldest = 0, None
     for run in listed_runs(token, repository, workflow, deadline):
         # Runs come newest first, and none from before the pull request was opened can be for it.
         if run["created_at"] < opened:
             break
-        if str(run["id"]) == run_id or not needs_jobs(run, number):
+        this_run = str(run["id"]) == run_id
+        if (this_run and attempt == 1) or not needs_jobs(run, number):
             continue
-        sent = sent_request(token, repository, run, number, deadline)
-        if sent == "person":
-            break
-        if sent == "push":
+        before = attempt if this_run else None
+        for sent in sent_request(token, repository, run, number, deadline, before):
+            if sent == "person":
+                return count, oldest
             count, oldest = count + 1, run["created_at"]
             if count >= limit:
-                break
+                return count, oldest
     return count, oldest
 
 

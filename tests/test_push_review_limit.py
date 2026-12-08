@@ -104,7 +104,7 @@ def push(id, **more):
     return Run(id, sent="push", **more)
 
 
-def reset(id, kind, **more):
+def reset_point(id, kind, **more):
     event = "issue_comment" if kind == "comment-command" else "pull_request"
     return Run(id, event=event, sent=kind, **more)
 
@@ -128,9 +128,11 @@ def routes(runs, pull=None, comments=None, per_page=100):
 
 
 class LimitTest(unittest.TestCase):
-    def settle(self, answers, limit="3", **overrides):
+    def settle(self, answers, limit="3", runner=None, **overrides):
         with StubServer(answers) as stub:
-            result = run_step("settle", "check", inputs(PUSH_REVIEW_LIMIT=limit, **overrides), api_url=stub.url)
+            result = run_step(
+                "settle", "check", inputs(PUSH_REVIEW_LIMIT=limit, **overrides), api_url=stub.url, runner=runner
+            )
         self.stub = stub
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn(TOKEN, result.everything(), "the job's token was printed or written to an output")
@@ -191,11 +193,11 @@ class GivenPushRequestsSentSinceAPersonAsked(LimitTest):
     def test_under_the_limit_the_request_is_sent(self):
         for sent in range(3):
             with self.subTest(sent=sent):
-                runs = [push(10 + index) for index in range(sent)] + [reset(5, "ready")]
+                runs = [push(10 + index) for index in range(sent)] + [reset_point(5, "ready")]
                 self.assert_sent(self.settle(routes(runs)), sent)
 
     def test_at_the_limit_the_request_is_skipped(self):
-        runs = [push(12), push(11), push(10), reset(5, "ready")]
+        runs = [push(12), push(11), push(10), reset_point(5, "ready")]
         self.assert_paused(self.settle(routes(runs, comments={created(2): []})), comment=True)
 
     def test_past_the_limit_the_request_is_still_skipped(self):
@@ -207,7 +209,7 @@ class GivenPushRequestsSentSinceAPersonAsked(LimitTest):
         self.assert_paused(self.settle(routes([push(10)], comments={created(0): []}), limit="1"), True, limit=1)
 
     def test_the_count_reads_the_calling_workflows_runs_and_the_jobs_of_the_runs_for_this_pull_request(self):
-        runs = [push(11), Run(10, number=7, sent="push"), reset(5, "ready")]
+        runs = [push(11), Run(10, number=7, sent="push"), reset_point(5, "ready")]
         self.settle(routes(runs))
         self.assertEqual(
             self.stub.paths(),
@@ -227,7 +229,7 @@ class GivenAPersonAskedForAReview(LimitTest):
     def test_each_kind_of_request_a_person_makes_starts_the_count_again(self):
         for kind in ("ready", "comment-command", "requested-reviewer"):
             with self.subTest(kind=kind):
-                runs = [push(13), reset(12, kind), push(11), push(10), push(9)]
+                runs = [push(13), reset_point(12, kind), push(11), push(10), push(9)]
                 self.assert_sent(self.settle(routes(runs)), 1)
                 # Counting stops there: older runs are not read.
                 self.assertNotIn(JOBS_PATH.format(run=11), self.stub.paths())
@@ -236,17 +238,17 @@ class GivenAPersonAskedForAReview(LimitTest):
         # The fire job is green, because its send step has continue-on-error, but the routine trigger refused it.
         for kind in ("ready", "comment-command", "requested-reviewer"):
             with self.subTest(kind=kind):
-                runs = [push(13), reset(12, kind, marker="skipped"), push(11), push(10)]
+                runs = [push(13), reset_point(12, kind, marker="skipped"), push(11), push(10)]
                 self.assert_paused(self.settle(routes(runs, comments={created(3): []})), comment=True)
 
     def test_a_comment_command_for_another_pull_request_does_not_start_the_count_again(self):
-        runs = [push(13), reset(12, "comment-command", number=7), push(11), push(10)]
+        runs = [push(13), reset_point(12, "comment-command", number=7), push(11), push(10)]
         self.assert_paused(self.settle(routes(runs, comments={created(3): []})), comment=True)
 
 
 class GivenRunsThatSentNothing(LimitTest):
     def assert_not_counted(self, *others):
-        runs = [push(20), *others, push(10), reset(5, "ready")]
+        runs = [push(20), *others, push(10), reset_point(5, "ready")]
         self.assert_sent(self.settle(routes(runs)), 2)
 
     def test_a_push_the_routine_trigger_refused_is_not_counted(self):
@@ -296,28 +298,28 @@ class GivenRunsThatSentNothing(LimitTest):
 
     def test_a_run_of_a_pull_request_event_that_names_no_pull_request_has_its_jobs_read(self):
         # GitHub can leave a run's pull requests empty; its record job still names the pull request.
-        self.assert_sent(self.settle(routes([push(20, numbers=[]), push(10, numbers=[]), reset(5, "ready")])), 2)
+        self.assert_sent(self.settle(routes([push(20, numbers=[]), push(10, numbers=[]), reset_point(5, "ready")])), 2)
 
 
 class GivenManyRuns(LimitTest):
     def test_the_count_reads_the_next_page_of_runs(self):
         others = [Run(1000 + index, number=7, sent="push") for index in range(150)]
-        runs = [push(2000), *others, push(10), reset(5, "ready")]
+        runs = [push(2000), *others, push(10), reset_point(5, "ready")]
         self.assert_sent(self.settle(routes(runs)), 2)
         self.assertIn(RUNS_PATH.format(page=2), self.stub.paths())
 
     def test_a_run_listed_twice_as_runs_move_between_pages_is_counted_once(self):
         others = [Run(1000 + index, number=7, sent="push") for index in range(99)]
         answers = routes([push(20), *others])
-        second = [push(20).listing(0), push(10).listing(100), reset(5, "ready").listing(101)]
+        second = [push(20).listing(0), push(10).listing(100), reset_point(5, "ready").listing(101)]
         answers[RUNS_PATH.format(page=2)] = (200, json.dumps({"total_count": 103, "workflow_runs": second}))
-        for run in (push(10), reset(5, "ready")):
+        for run in (push(10), reset_point(5, "ready")):
             answers[JOBS_PATH.format(run=run.id)] = run.jobs()
         self.assert_sent(self.settle(answers), 2)
 
 
 class GivenThePauseComment(LimitTest):
-    AT_LIMIT: ClassVar[list] = [push(12), push(11), push(10), reset(5, "ready")]
+    AT_LIMIT: ClassVar[list] = [push(12), push(11), push(10), reset_point(5, "ready")]
     SINCE = created(2)
 
     def comment(self, login=WORKFLOW_BOT, body=f"Push reviews are paused.\n\n{PAUSE_MARK}", at=None):
@@ -365,14 +367,14 @@ class GivenThePauseComment(LimitTest):
 
     def test_after_a_person_asks_again_the_comment_is_posted_again(self):
         # The earlier comment came before the comment command, so it is older than the oldest Push request counted.
-        runs = [push(22), push(21), push(20), reset(15, "comment-command"), push(12), push(11), push(10)]
+        runs = [push(22), push(21), push(20), reset_point(15, "comment-command"), push(12), push(11), push(10)]
         earlier = self.comment(at=created(4))
         self.assert_paused(self.settle(routes(runs, comments={self.SINCE: [earlier]})), comment=True)
 
 
 class GivenNoClearCount(LimitTest):
     def answers_with(self, path, answer, runs=None):
-        answers = routes(runs or [push(12), push(11), reset(5, "ready")])
+        answers = routes(runs or [push(12), push(11), reset_point(5, "ready")])
         answers[path] = answer
         return answers
 
@@ -418,7 +420,7 @@ class GivenNoClearCount(LimitTest):
         # The fire job is green, so whether the request was sent is in the record job alone.
         for marker in ("failure", "cancelled", "in_progress"):
             with self.subTest(marker=marker):
-                result = self.settle(routes([push(12), push(11, marker=marker), reset(5, "ready")]))
+                result = self.settle(routes([push(12), push(11, marker=marker), reset_point(5, "ready")]))
                 self.assert_failed(result, "Cannot tell from the jobs of run 11 whether its review request was sent")
 
     def test_a_record_job_whose_name_cannot_be_read_fails_the_count(self):
@@ -430,7 +432,7 @@ class GivenNoClearCount(LimitTest):
 
     def test_a_run_still_going_whose_fire_job_finished_but_not_its_record_job_fails_the_count(self):
         run = Run(11, status="in_progress", conclusion=None)
-        self.assert_failed(self.settle(routes([push(12), run, reset(5, "ready")])), "run 11")
+        self.assert_failed(self.settle(routes([push(12), run, reset_point(5, "ready")])), "run 11")
 
     def test_too_many_runs_to_count_through_fail_the_count(self):
         runs = [Run(10000 + index, number=7, sent="push") for index in range(2000)]
@@ -439,7 +441,7 @@ class GivenNoClearCount(LimitTest):
         self.assert_failed(self.settle(routes(runs)), "more than 2000 runs")
 
     def test_a_count_that_takes_too_long_fails(self):
-        with StubServer(routes([push(12), push(11), reset(5, "ready")])) as stub:
+        with StubServer(routes([push(12), push(11), reset_point(5, "ready")])) as stub:
             result = run_step("settle", "check", inputs(PUSH_REVIEW_LIMIT="3"), api_url=stub.url,
                               substitutions={"COUNT_SECONDS = 300": "COUNT_SECONDS = 0"})
         self.assert_failed(result, "took longer than 0 seconds")
@@ -468,7 +470,7 @@ class GivenNoClearCount(LimitTest):
 
     def test_a_push_that_changes_nothing_is_skipped_as_unchanged_without_counting(self):
         # A diff-unchanged push sends nothing, so it neither counts toward the limit nor pauses, even at the limit.
-        answers = routes([push(12), push(11), push(10), reset(5, "ready")])
+        answers = routes([push(12), push(11), push(10), reset_point(5, "ready")])
         answers.update(unchanged_routes())
         result = self.settle(answers)
         self.assertEqual(self.decision(result), unchanged_skip())
@@ -480,12 +482,64 @@ class GivenNoClearCount(LimitTest):
 
     def test_a_push_whose_change_cannot_be_told_is_still_counted(self):
         # The unchanged-push check passes an unclear push on, with a warning; the limit still applies to it.
-        answers = routes([push(12), push(11), push(10), reset(5, "ready")], comments={created(2): []})
+        answers = routes([push(12), push(11), push(10), reset_point(5, "ready")], comments={created(2): []})
         answers[REVIEWS_PATH] = (500, "{}")
         result = self.settle(answers)
         self.assert_paused(result, comment=True)
         self.assertEqual(len(result.warnings()), 1, result.stdout)
         self.assertIn("Could not tell whether the push changed the pull request", result.warnings()[0])
+
+
+def attempt_job(name, attempt, status="completed", conclusion="success"):
+    """One job of a run attempt, as GitHub lists it with filter=all."""
+    return {
+        "name": f"review / {name}",
+        "status": status,
+        "conclusion": conclusion if status == "completed" else None,
+        "run_attempt": attempt,
+    }
+
+
+def push_attempt(attempt):
+    """The jobs of an attempt that sent a Push request for pull request 42."""
+    return [attempt_job(name, attempt) for name in ("decide", "settle", "fire", sent_job_name("push"))]
+
+
+def jobs_answer(jobs):
+    return (200, json.dumps({"total_count": len(jobs), "jobs": jobs}))
+
+
+class GivenAnotherPullRequestsRunStillGoing(LimitTest):
+    def test_a_comment_command_for_another_pull_request_whose_record_job_is_running_is_not_counted(self):
+        other = reset_point(
+            12, "comment-command", number=7, marker="in_progress", status="in_progress", conclusion=None
+        )
+        self.assert_sent(self.settle(routes([push(13), other, push(11), reset_point(5, "ready")])), 2)
+
+    def test_a_comment_command_for_another_pull_request_that_is_still_reacting_is_not_counted(self):
+        # Its record job finished, for pull request 7, but the run goes on while its react job runs.
+        other = reset_point(12, "comment-command", number=7, status="in_progress", conclusion=None)
+        self.assert_sent(self.settle(routes([push(13), other, push(11), reset_point(5, "ready")])), 2)
+
+    def test_a_comment_command_for_this_pull_request_whose_record_job_is_running_still_fails_the_count(self):
+        run = reset_point(12, "comment-command", marker="in_progress", status="in_progress", conclusion=None)
+        result = self.settle(routes([push(13), run, push(11), reset_point(5, "ready")]))
+        self.assert_failed(result, "Cannot tell from the jobs of run 12 whether its review request was sent")
+
+
+class GivenARunReRun(LimitTest):
+    def test_a_re_run_counts_the_push_request_its_earlier_attempt_sent(self):
+        # "Re-run all jobs" on the run that sent the third Push request: attempt 1 sent it, attempt 2 is this one.
+        jobs = [*push_attempt(1), attempt_job("decide", 2), attempt_job("settle", 2, status="in_progress")]
+        current = push(int(CURRENT_RUN), status="in_progress", conclusion=None, jobs=jobs_answer(jobs))
+        answers = routes([current, push(12), push(11), reset_point(5, "ready")], comments={created(2): []})
+        result = self.settle(answers, runner={"GITHUB_RUN_ATTEMPT": "2"})
+        self.assert_paused(result, comment=True)
+
+    def test_each_attempt_of_a_run_that_sent_a_push_request_is_counted(self):
+        twice = push(12, jobs=jobs_answer([*push_attempt(1), *push_attempt(2)]))
+        answers = routes([twice, push(11), reset_point(5, "ready")], comments={created(1): []})
+        self.assert_paused(self.settle(answers), comment=True)
 
 
 if __name__ == "__main__":
