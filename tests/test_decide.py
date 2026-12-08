@@ -6,12 +6,12 @@ import unittest
 from harness import ROOT, RUN_URL, _yq, run_decide, step_field
 
 CASES = ROOT / "request-decision" / "cases"
-CASE = CASES / "ready-review-agent-author-fires-without-lookup"
+CASE = CASES / "opened-review-agent-author-fires-without-lookup"
 # A team member's pull request comment, before the membership lookup.
 COMMENT_CASE = CASES / "comment-command-looks-up-membership"
 
 
-class GivenAReadyRequestByTheReviewAgent(unittest.TestCase):
+class GivenAnOpenedRequestByTheReviewAgent(unittest.TestCase):
     def decide(self, **runner):
         event = json.loads((CASE / "input.json").read_text(encoding="utf-8"))["event"]
         result = run_decide(event, "pull_request", runner=runner)

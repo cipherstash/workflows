@@ -8,11 +8,11 @@ from harness import _yq, compact, run_step, run_step_as_written, step_file_copy,
 
 FIRE = {
     "decision": "fire",
-    "kind": "ready",
+    "kind": "opened",
     "requester": "alice",
     "pull_request": {"number": 7, "url": "https://github.com/cipherstash/example/pull/7"},
     "text": "Review pull request #7 in cipherstash/example: https://github.com/cipherstash/example/pull/7\n\n"
-    "Kind of review request: ready.",
+    "Kind of review request: opened.",
 }
 LOOKUP = {"decision": "lookup", "requester": "alice"}
 DECISION_FAILED = {"decision": "skip", "reason": "decision-failed"}
@@ -36,7 +36,7 @@ class GivenAFinishedDecision(ReportTest):
         result = self.report(first=compact(LOOKUP), second=compact(FIRE))
         self.assertEqual(self.decision(result), FIRE)
         self.assertEqual(result.errors(), [])
-        self.assertEqual(result.summary, "Claude review: requested (ready, by @alice, pull request #7)\n")
+        self.assertEqual(result.summary, "Claude review: requested (opened, by @alice, pull request #7)\n")
 
     def test_a_push_fire_is_passed_on_as_waiting_for_pushes_to_settle(self):
         # The settle job writes the final decision's line, so this one must not say the review was requested.
@@ -100,7 +100,7 @@ class GivenAFinishedDecision(ReportTest):
         self.assertEqual(result.errors(), [])
 
     def test_a_fire_decision_of_an_unexpected_shape_does_not_fail_the_step(self):
-        odd = {"decision": "fire", "kind": "ready", "requester": "alice", "pull_request": "7"}
+        odd = {"decision": "fire", "kind": "opened", "requester": "alice", "pull_request": "7"}
         result = self.report(first=compact(odd))
         self.assertEqual(self.decision(result), odd)
 
@@ -153,7 +153,7 @@ class GivenTheStepFileWasNotCheckedOut(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.outputs["decision"]), FIRE)
         self.assertEqual(result.errors(), [])
-        self.assertEqual(result.summary, "Claude review: requested (ready, by @alice, pull request #7)\n")
+        self.assertEqual(result.summary, "Claude review: requested (opened, by @alice, pull request #7)\n")
 
 
 class GivenTheStepFileCannotRun(unittest.TestCase):

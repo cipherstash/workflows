@@ -21,7 +21,7 @@ FIRE_PATH = f"/v1/claude_code/routines/{TRIGGER_ID}/fire"
 API_BASE_URL = "https://api.anthropic.com"
 TEXT = (
     "Review pull request #7 in cipherstash/example: https://github.com/cipherstash/example/pull/7\n\n"
-    "Kind of review request: ready."
+    "Kind of review request: opened."
 )
 
 
@@ -29,7 +29,7 @@ def decision(text=TEXT):
     return json.dumps(
         {
             "decision": "fire",
-            "kind": "ready",
+            "kind": "opened",
             "requester": "alice",
             "pull_request": {"number": 7, "url": "https://github.com/cipherstash/example/pull/7"},
             "text": text,

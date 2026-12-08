@@ -70,7 +70,7 @@ class ExampleCallerTest(unittest.TestCase):
             with self.subTest(action=action):
                 self.assertTrue(runs(event(action, requested=["cipherstash-agent"])))
 
-    def test_ready_events_start_the_job_and_only_review_requests_for_the_review_agent_do(self):
+    def test_opened_starts_the_job_and_only_review_requests_for_the_review_agent_do(self):
         self.assertTrue(runs(event("opened")))
         self.assertTrue(runs(event("review_requested", reviewer="cipherstash-agent")))
         self.assertFalse(runs(event("review_requested", reviewer="monalisa")))

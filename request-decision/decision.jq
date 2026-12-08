@@ -10,8 +10,8 @@
 # sends the request: a run's link, or a run attempt's (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
 #   {"decision": "skip", "reason": "<code>"}
 #   {"decision": "lookup", "requester": "<login>"}
-#   {"decision": "fire", "kind": "ready", "requester": "<login>", "pull_request": {"number": N, "url": "…"},
-#    "react": false, "text": "…"}
+#   {"decision": "fire", "kind": "opened" or "marked-ready", "requester": "<login>",
+#    "pull_request": {"number": N, "url": "…"}, "react": false, "text": "…"}
 #   {"decision": "fire", "kind": "comment-command", "requester": "<login>", "pull_request": {…}, "comment_id": N,
 #    "instructions": "…" or null, "react": true, "text": "…"}
 #   {"decision": "fire", "kind": "requested-reviewer", "requester": "<login>", "pull_request": {…}, "react": false,
@@ -51,7 +51,8 @@ def is_review_agent($login): same_login($login; .review_agent);
 # Gates a person: the comment's author or the review request's sender, who must be a team member (or, with owner
 # authorization, the repository's owner). A payload with no person is not one this decision can act on. Bots and the
 # review agent are skipped before any lookup, so automation cannot start a review, and a review that mentions the agent
-# cannot start another. The ready path does not use this: it fires for the review agent without a lookup.
+# cannot start another. The Opened and Marked ready paths do not use this: they fire for the review agent without a
+# lookup.
 def gate_person($p; $fire):
   if $p == null then skip("not-a-review-request")
   elif $p.type == "Bot" then skip("bot")
@@ -82,22 +83,23 @@ def request($kind; $requester; $number; $url):
   | .text = "Review pull request #\($number) in \($event_repo): \($url)\n\nKind of review request: \($kind)."
   | if $run_url != null then .text += "\n\nSent by workflow run: \($run_url)" else . end;
 
-# Gates a pull request's author, for Ready and Push: a pull request the review agent opened fires without a lookup,
-# because the agent opens most pull requests and they need review too; anyone else's goes through gate, so it needs a
-# team member (or, with owner authorization, the repository's owner).
+# Gates a pull request's author, for Opened, Marked ready and Push: a pull request the review agent opened fires without
+# a lookup, because the agent opens most pull requests and they need review too; anyone else's goes through gate, so it
+# needs a team member (or, with owner authorization, the repository's owner).
 def gate_author($pr; $fire):
   if is_review_agent($pr.user.login) then $fire else gate($pr.user.login; $fire) end;
 
-# Ready: a non-draft pull request opened or reopened, or a draft marked ready for review. The requester is the
-# author. A pull request the review agent opened is reviewed without a lookup: the agent opens most pull
-# requests, and they need review too.
+# Opened and Marked ready: a non-draft pull request opened or reopened (Opened, kind "opened"), or a draft marked ready
+# for review (Marked ready, kind "marked-ready"). Both follow the same rules. The requester is the author. A pull
+# request the review agent opened is reviewed without a lookup: the agent opens most pull requests, and they need
+# review too.
 # A pull request opened with the review agent already in its Reviewers box also sends a review request for the agent,
-# which the requested reviewer path handles (drafts included), so Ready skips the opening rather than review it twice.
+# which the requested reviewer path handles (drafts included), so Opened skips the opening rather than review it twice.
 # Only on opening: marking ready or reopening sends no new review request, so those still fire.
-def ready:
+def opened_or_marked_ready($kind):
   . as $input
   | .event.pull_request as $pr
-  | request("ready"; $pr.user.login; $pr.number; $pr.html_url) as $fire
+  | request($kind; $pr.user.login; $pr.number; $pr.html_url) as $fire
   # A payload with no author is not one this decision can act on: there is no one to look up or credit.
   | if $pr.user == null then skip("not-a-review-request")
     elif $pr.draft == true then skip("draft")
@@ -114,7 +116,7 @@ def commit_id: if type == "string" and test("\\A[0-9a-f]{40}\\z") then . else nu
 
 # Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action.
 # Its rules, in order: closed, draft, a bot's pull request, a fork (or a deleted fork), a push by a bot, then the same
-# author gate as Ready. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
+# author gate as Opened. The requester is the pull request's author. The pusher, the event's sender, is not looked up:
 # only people with write access can push to a branch in the repository. The request text names the commit before the
 # push and the commit after it, each only when it is a commit id, and asks for a review of the changes between them,
 # with the whole pull request as context. It also asks for the earlier changes not yet reviewed, from the commit named
@@ -138,7 +140,7 @@ def push:
         else .text += "\n\nCommits pushed: not known. Review the whole pull request."
         end
     ) as $fire
-  # A payload with no author is not one this decision can act on, as for Ready.
+  # A payload with no author is not one this decision can act on, as for Opened.
   | if $pr.user == null then skip("not-a-review-request")
     elif $pr.state == "closed" then skip("closed")
     elif $pr.draft == true then skip("draft")
@@ -245,8 +247,10 @@ def requested_reviewer:
     else gate_person($sender; $fire)
     end;
 
-if .event_name == "pull_request" and (.event.action | IN("opened", "reopened", "ready_for_review"))
-then ready
+if .event_name == "pull_request" and (.event.action | IN("opened", "reopened"))
+then opened_or_marked_ready("opened")
+elif .event_name == "pull_request" and .event.action == "ready_for_review"
+then opened_or_marked_ready("marked-ready")
 elif .event_name == "pull_request" and .event.action == "synchronize"
 then push
 elif .event_name == "pull_request" and .event.action == "review_requested"
