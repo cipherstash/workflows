@@ -254,6 +254,31 @@ def run_step_as_written(job, step_id, env, api_url="http://127.0.0.1:9", timeout
     return _run(command, env, api_url, timeout, runner)
 
 
+def compact(value):
+    """value as compact JSON, as jq -c and the steps write a decision."""
+    return json.dumps(value, separators=(",", ":"))
+
+
+def run_decide(event, event_name, runner=None, **env):
+    """Runs the decide job's first step, as the workflow writes it, on event, and returns a StepResult. The env is the
+    workflow inputs' defaults, which a real run always passes, with any given env in place of them."""
+    with tempfile.TemporaryDirectory() as temp:
+        event_path = pathlib.Path(temp) / "event.json"
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        return run_step_as_written(
+            "decide",
+            "first",
+            {
+                "REVIEW_AGENT": "cipherstash-agent",
+                "AUTHORIZATION": "team",
+                "CHECKOUT_OUTCOME": "success",
+                "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
+                **env,
+            },
+            runner={"GITHUB_EVENT_NAME": event_name, "GITHUB_EVENT_PATH": str(event_path), **(runner or {})},
+        )
+
+
 # The runner's own variables that every step sees, as GitHub sets them for a run in cipherstash/example. A test changes
 # or adds one with run_step's or run_step_as_written's runner argument.
 RUNNER_VARIABLES = {
@@ -507,10 +532,7 @@ class Expression:
 
     def render(self):
         """The value as GitHub writes it into an `env:` entry: true and false in lower case, null as empty."""
-        result = self.result()
-        if isinstance(result, bool):
-            return "true" if result else "false"
-        return "" if result is None else str(result)
+        return self.text(self.result())
 
     def either(self):
         left = self.both()

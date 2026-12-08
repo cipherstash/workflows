@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 
-from harness import _yq, run_step, run_step_as_written, step_file_copy, step_file_path, step_script
+from harness import _yq, compact, run_step, run_step_as_written, step_file_copy, step_file_path, step_script
 
 FIRE = {
     "decision": "fire",
@@ -18,10 +18,6 @@ LOOKUP = {"decision": "lookup", "requester": "alice"}
 DECISION_FAILED = {"decision": "skip", "reason": "decision-failed"}
 NOT_FINISHED = "The request decision did not finish; no review was requested"
 REPORT = step_file_path("decide", "final")
-
-
-def compact(value):
-    return json.dumps(value, separators=(",", ":"))
 
 
 class ReportTest(unittest.TestCase):

@@ -7,13 +7,11 @@ membership App is needed only for team authorization.
 """
 
 import json
-import pathlib
 import re
 import subprocess
-import tempfile
 import unittest
 
-from harness import ROOT, _yq, run_step_as_written, step_field
+from harness import ROOT, _yq, run_decide, step_field
 
 CASES = ROOT / "request-decision" / "cases"
 README = ROOT / "README.md"
@@ -23,20 +21,7 @@ def decide(case, authorization):
     """Runs the decide job's first step, as the workflow writes it, on the event of a saved case, with the given
     authorization input. Returns the step's outputs."""
     event = json.loads((CASES / case / "input.json").read_text(encoding="utf-8"))["event"]
-    with tempfile.TemporaryDirectory() as temp:
-        event_path = pathlib.Path(temp) / "event.json"
-        event_path.write_text(json.dumps(event), encoding="utf-8")
-        result = run_step_as_written(
-            "decide",
-            "first",
-            {
-                "REVIEW_AGENT": "cipherstash-agent",
-                "AUTHORIZATION": authorization,
-                "CHECKOUT_OUTCOME": "success",
-                "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
-            },
-            runner={"GITHUB_EVENT_NAME": "issue_comment", "GITHUB_EVENT_PATH": str(event_path)},
-        )
+    result = run_decide(event, "issue_comment", AUTHORIZATION=authorization)
     if result.returncode != 0:
         raise AssertionError(result.stdout + result.stderr)
     return result.outputs

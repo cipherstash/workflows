@@ -1,11 +1,10 @@
 """The settle job's place in the review workflow: when it runs, what it holds, and how the fire and react jobs and the
 workflow's decision output use its result."""
 
-import json
 import re
 import unittest
 
-from harness import STEPS_DIR, Expression, _yq, step_field
+from harness import STEPS_DIR, Expression, _yq, compact, step_field
 
 PUSH = {
     "decision": "fire",
@@ -26,10 +25,6 @@ REQUESTED = {**READY, "kind": "requested-reviewer"}
 SKIP = {"decision": "skip", "reason": "draft"}
 SUPERSEDED = {"decision": "skip", "reason": "superseded"}
 SETTLE_FAILED = {"decision": "skip", "reason": "settle-check-failed"}
-
-
-def compact(value):
-    return json.dumps(value, separators=(",", ":"))
 
 
 def needs(decision, settle_result="skipped", settle_decision=None, decide_result="success", **more):
@@ -57,15 +52,11 @@ class SettleJobTest(unittest.TestCase):
             with self.subTest(decision=decision):
                 self.assertFalse(runs("settle", needs(decision)))
 
-    def test_it_holds_only_read_permissions(self):
-        entries = _yq('.jobs.settle.permissions | to_entries | map(.key + "=" + .value) | .[]').split()
-        self.assertEqual(sorted(entries), ["contents=read", "issues=read", "pull-requests=read"])
-
     def test_it_holds_no_secrets(self):
         job = _yq(".jobs.settle | tojson")
         self.assertNotIn("secrets.", job)
         self.assertNotIn("secrets[", job)
-        # Its only token is the job's own, which the permissions above limit.
+        # Its only token is the job's own, which the job's permissions limit (see tests/test_permissions.py).
         self.assertEqual(step_field("settle", "check", ".env.GITHUB_TOKEN"), "${{ github.token }}")
 
     def test_it_has_no_concurrency_group_so_nothing_is_cancelled_or_kept_waiting(self):
@@ -87,11 +78,13 @@ class SettleJobTest(unittest.TestCase):
 
     def test_its_timeout_leaves_room_for_the_longest_wait_and_every_request(self):
         source = (STEPS_DIR / "settle.py").read_text(encoding="utf-8")
+        # The reviews' page limit is shared with the self-test's check, so it is in the helper module.
+        helpers = (STEPS_DIR / "helpers.py").read_text(encoding="utf-8")
         minutes = re.search(r"^MAX_MINUTES = ([0-9]+)$", source, re.M)
-        pages = re.search(r"^MAX_REVIEW_PAGES = ([0-9]+)$", source, re.M)
+        pages = re.search(r"^MAX_REVIEW_PAGES = ([0-9]+)$", helpers, re.M)
         event_pages = re.search(r"^MAX_EVENT_PAGES = ([0-9]+)$", source, re.M)
         if minutes is None or pages is None or event_pages is None:
-            self.fail("steps/settle.py has no MAX_MINUTES, MAX_REVIEW_PAGES or MAX_EVENT_PAGES line")
+            self.fail("steps/ has no MAX_MINUTES, MAX_REVIEW_PAGES or MAX_EVENT_PAGES line")
         # The wait, then the shared helper's 30-second limit for each request: the pull request, each page of its
         # reviews, each page of its events, the ancestry comparison, the two comparisons with the base branch, and the
         # comparison of their two merge bases when they differ. Two minutes for the checkout.

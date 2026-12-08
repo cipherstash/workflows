@@ -31,11 +31,28 @@ import os
 import re
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from helpers import Unreachable, error, github_headers, output, report_summary, send, summary, warning
+from helpers import (
+    ATTESTATION,
+    COMMIT,
+    LOGIN,
+    MAX_COMPARISON_BYTES,
+    MAX_FILES,
+    MAX_REVIEW_PAGES,
+    PAGE_SIZE,
+    REVIEWED,
+    Unreachable,
+    api_get,
+    error,
+    login_of,
+    output,
+    report_summary,
+    send,
+    summary,
+    warning,
+)
 
 FAILED = '{"decision":"skip","reason":"settle-check-failed"}'
 SECONDS_PER_MINUTE = 60
@@ -44,29 +61,15 @@ MAX_MINUTES = 30
 # The most of an answer's body that is read. A pull request, or a page of its reviews, is far smaller; a larger answer
 # is not one.
 MAX_BODY_BYTES = 1024 * 1024
-# The most of a comparison's body that is read. A larger answer is not a complete one.
-MAX_COMPARISON_BYTES = 32 * 1024 * 1024
-# Reviews and events are read 100 to a page; this many pages of each is the most read. A pull request with more is not
-# checked.
-PAGE_SIZE = 100
-MAX_REVIEW_PAGES = 5
+# Events are read PAGE_SIZE to a page, as reviews are; this many pages is the most read. A pull request with more is
+# not checked.
 MAX_EVENT_PAGES = 5
-# GitHub lists at most this many files in a comparison, so a list this long may have been cut off.
-MAX_FILES = 300
 
 # A whole number of minutes, in ASCII digits.
 MINUTES = re.compile(r"[0-9]+")
-# A commit id, as the request decision accepts one: exactly 40 lower-case hex characters.
-COMMIT = re.compile(r"[0-9a-f]{40}")
 # The runner's owner/repository, which goes into the URL: each part starts with a letter, digit or underscore, which
 # keeps "." and ".." out.
 REPOSITORY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
-# A GitHub login, as the request decision accepts one for the review agent.
-LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-# A review attestation, as the review agent posts one: a review whose body starts with this heading, and which names
-# the commit it reviewed, by an id of at least 7 hex characters, on a line of its own starting "Reviewed `<id>`".
-ATTESTATION = re.compile(r"\A\s*## Review attestation[ \t]*\r?\n")
-REVIEWED = re.compile(r"^Reviewed `([0-9a-f]{7,40})`", re.M)
 # A hunk header of a unified diff: the hunk's first line and number of lines before the change, then after it, then
 # the section heading (the function or block the hunk is in, as git finds it).
 HUNK = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,[0-9]+)? @@(.*)")
@@ -110,23 +113,15 @@ def wait_seconds(minutes: str) -> float:
     return int(minutes) * SECONDS_PER_MINUTE
 
 
-def repository_request(token: str, path: str) -> urllib.request.Request:
-    """A GET request for path under the runner's repository in GitHub's REST API."""
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    if not REPOSITORY.fullmatch(repository):
-        raise CheckFailed("The runner's repository is not a valid owner/repository name")
-    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
-    return urllib.request.Request(  # noqa: S310
-        f"{os.environ['GITHUB_API_URL']}/repos/{repository}/{path}", headers=github_headers(token)
-    )
-
-
 def read_json(token: str, path: str, what: str, limit: int) -> Any:
     """The JSON answer to a GET of path, read once, with no retry and no redirect followed, or Unclear. what names the
     answer in messages, and limit is the most of it that is read."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not REPOSITORY.fullmatch(repository):
+        raise CheckFailed("The runner's repository is not a valid owner/repository name")
     try:
         # Read with the time limit running: a 200's body is the answer, so one cut off is not a clear answer.
-        status, body = send(repository_request(token, path), read_ok_bytes=limit + 1)
+        status, body = send(api_get(token, f"repos/{repository}/{path}"), read_ok_bytes=limit + 1)
     except Unreachable as failure:
         raise Unclear(f"could not reach GitHub to read {what} ({failure.kind})") from None
     if status != 200:
@@ -196,12 +191,11 @@ def attested_commit(token: str, number: int, agent: str) -> Attested | None:
     not clear."""
     last = None
     for item in listed_items(token, f"pulls/{number}/reviews", "reviews", MAX_REVIEW_PAGES):
-        user = item.get("user")
-        login = user.get("login") if isinstance(user, dict) else None
+        login = login_of(item)
         body = item.get("body")
         # GitHub logins are not case-sensitive. Only the review agent's attestations count, so another account cannot
         # move the reviewed commit.
-        by_agent = isinstance(login, str) and login.lower() == agent.lower()
+        by_agent = login is not None and login.lower() == agent.lower()
         if by_agent and isinstance(body, str) and ATTESTATION.match(body):
             last = item
     if last is None:
@@ -360,20 +354,18 @@ def moved_by(base_edits: list[Edit], hunk: Hunk) -> int:
         same_gap = edit.removed == 0 and hunk.length == 0 and edit.start == first
         if edit.start + edit.removed <= first and not same_gap:
             shift += edit.added - edit.removed
-        elif not (edit.start >= end and not same_gap):
+        elif edit.start < end or same_gap:
             raise Unclear("the base branch changed lines that an edit of the pull request spans")
     return shift
 
 
 class FileChange(NamedTuple):
     """One file of the pull request's changes: its status, the name it had before a rename (None if it was not
-    renamed), and either its patch's hunks or, when GitHub gives no patch, its contents' id. Exactly one of patch and
-    contents is set."""
+    renamed), and its patch's hunks or, when GitHub gives no patch, its contents' id."""
 
     status: str
     previous: str | None
-    patch: tuple[Hunk, ...] | None
-    contents: str | None
+    content: tuple[Hunk, ...] | str
 
 
 class Changes(NamedTuple):
@@ -418,16 +410,16 @@ def changes_at(token: str, base: str, commit: str) -> Changes:
         contents = file.get("sha")
         # A rename counts as a change, so the name it had goes in too.
         previous = file.get("previous_filename")
-        change = FileChange(file["status"], previous if isinstance(previous, str) else None, None, None)
+        content: tuple[Hunk, ...] | str
         if isinstance(patch, str):
-            change = change._replace(patch=hunks(patch, what))
+            content = hunks(patch, what)
         elif isinstance(contents, str) and COMMIT.fullmatch(contents):
             # GitHub gives no patch for a binary file or a very large one: its contents' id stands for it, so any
             # change to it, even one a rebase made, counts, and so does any change the base branch made to it.
-            change = change._replace(contents=contents)
+            content = contents
         else:
             raise Unclear(f"{what} gives neither a patch nor the contents of a changed file")
-        changes[file["filename"]] = change
+        changes[file["filename"]] = FileChange(file["status"], previous if isinstance(previous, str) else None, content)
     return Changes(merge_base_sha, changes)
 
 
@@ -435,7 +427,9 @@ def without_lines(changes: Changes) -> dict[str, FileChange]:
     """The changes with every hunk's line numbers left out, so an edit that only moved up or down the file reads the
     same."""
     return {
-        name: file if file.patch is None else file._replace(patch=tuple(Hunk(0, 0, hunk.text) for hunk in file.patch))
+        name: file
+        if isinstance(file.content, str)
+        else file._replace(content=tuple(Hunk(0, 0, hunk.text) for hunk in file.content))
         for name, file in changes.files.items()
     }
 
@@ -470,20 +464,20 @@ def same_places(token: str, reviewed: Changes, pushed: Changes) -> bool:
     else:
         base_edits_by_file = base_edits(token, reviewed.merge_base, pushed.merge_base)
     for name, file in reviewed.files.items():
-        if file.patch is None:
+        if isinstance(file.content, str):
             # Only the contents' id stands for this file, and it does not say whether the pull request still makes the
             # base branch's change to it or now undoes it. So any change the base branch made to it cannot be told.
             if name in base_edits_by_file or (file.previous is not None and file.previous in base_edits_by_file):
                 raise Unclear(f"the base branch changed {name}, which GitHub gives no patch for")
             continue
-        after = pushed.files[name].patch
-        if after is None:
+        after = pushed.files[name].content
+        if isinstance(after, str):
             return False
         # The hunks' start lines are in the file before the pull request's change: the one it renamed, if it did.
         file_base_edits = base_edits_by_file.get(file.previous or name, [])
         if file_base_edits is None:
             raise Unclear(f"the base branch added, removed or renamed {name}, or GitHub gives no patch for it")
-        for old, new in zip(file.patch, after, strict=True):
+        for old, new in zip(file.content, after, strict=True):
             if new.start != old.start + moved_by(file_base_edits, old):
                 return False
     return True

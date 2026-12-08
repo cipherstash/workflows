@@ -10,6 +10,7 @@ from harness import (
     StubServer,
     _yq,
     closed_port_url,
+    compact,
     run_step,
     run_step_as_written,
     step_file_copy,
@@ -42,10 +43,6 @@ PUSH = {
     "text": "Review pull request #42 in cipherstash/example: https://github.com/cipherstash/example/pull/42\n\n"
     "Kind of review request: push.",
 }
-
-
-def compact(value):
-    return json.dumps(value, separators=(",", ":"))
 
 
 def pull_request(state="open", draft=False, head=HEAD):
@@ -98,7 +95,6 @@ class GivenThePullRequestIsUnchanged(SettleTest):
         for _, _, headers in self.stub.requests:
             self.assertEqual(headers.get("Authorization"), f"Bearer {TOKEN}")
         _, _, headers = self.stub.requests[0]
-        self.assertEqual(headers.get("Authorization"), f"Bearer {TOKEN}")
         self.assertEqual(headers.get("Accept"), "application/vnd.github+json")
         self.assertEqual(headers.get("X-GitHub-Api-Version"), "2022-11-28")
 
@@ -206,7 +202,9 @@ class GivenTheSettleWait(SettleTest):
         self.assertGreaterEqual(time.monotonic() - started, 0.5)
 
     def test_the_longest_wait_is_thirty_minutes(self):
-        result = self.settle({PULL_PATH: pull_request()}, substitutions=self.FAST, SETTLE_MINUTES="30")
+        # Only that 30 is accepted matters here, so the wait itself is nothing.
+        no_wait = {"SECONDS_PER_MINUTE = 60": "SECONDS_PER_MINUTE = 0"}
+        result = self.settle({PULL_PATH: pull_request()}, substitutions=no_wait, SETTLE_MINUTES="30")
         self.assertEqual(self.decision(result), PUSH)
 
     def test_a_wait_that_is_not_a_whole_number_of_minutes_up_to_thirty_fails_without_asking_github(self):
