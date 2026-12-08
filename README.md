@@ -153,7 +153,7 @@ After 3 Push reviews of a pull request (the `push-review-limit` input), later pu
 - The first time a push is skipped for the limit, the pull request gets one comment saying Push reviews are paused, and that a comment command (`@cipherstash-agent review`) gets another review. Later skips post nothing more, until a person asks for a review and the limit is reached again.
 - A limit of 0 turns the limit off. The limit is a whole number from 0 to 100; any other value skips every Push request with `push-review-limit-check-failed`.
 
-The workflow keeps no state between runs, so the `settle` job counts each time from the calling workflow's own runs, newest first, leaving out the current run, back to the run where a person last asked for a review or to the pull request's opening.
+The workflow keeps no state between runs, so the `settle` job counts each time from the calling workflow's own runs, newest first, leaving out the current attempt of the current run, back to the run where a person last asked for a review or to the pull request's opening. Each attempt of a run counts on its own, so a re-run counts what its earlier attempts sent.
 Each run that sent a request has a `record` job, which runs only when the routine trigger accepted the request, and whose name says which kind of request it sent for which pull request, such as `sent: push request for pull request 42`.
 The count reads the runs and their jobs through GitHub's Actions API, so the calling job must grant `actions: read`.
 It reads at most 2,000 runs and takes about 5 minutes at most: it makes no new request to GitHub after 5 minutes, and each request can take up to 30 seconds. When a push is past the limit, looking for an earlier pause comment can take about 5 minutes more.
