@@ -13,14 +13,15 @@ PUSH = {
     "requester": "octocat",
     "pull_request": {"number": 42, "url": "https://github.com/cipherstash/example/pull/42"},
     "react": False,
+    "before_sha": "1111111111111111111111111111111111111111",
     "head_sha": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
     "text": "Review pull request #42 in cipherstash/example.",
 }
 COMMENT = {**PUSH, "kind": "comment-command", "react": True, "comment_id": 7}
-for kind_only in ("head_sha",):
-    del COMMENT[kind_only]
 READY = {**PUSH, "kind": "ready"}
-del READY["head_sha"]
+for kind_only in ("before_sha", "head_sha"):
+    del COMMENT[kind_only]
+    del READY[kind_only]
 REQUESTED = {**READY, "kind": "requested-reviewer"}
 SKIP = {"decision": "skip", "reason": "draft"}
 SUPERSEDED = {"decision": "skip", "reason": "superseded"}
@@ -56,9 +57,9 @@ class SettleJobTest(unittest.TestCase):
             with self.subTest(decision=decision):
                 self.assertFalse(runs("settle", needs(decision)))
 
-    def test_it_holds_only_pull_requests_read(self):
+    def test_it_holds_only_read_permissions(self):
         entries = _yq('.jobs.settle.permissions | to_entries | map(.key + "=" + .value) | .[]').split()
-        self.assertEqual(entries, ["pull-requests=read"])
+        self.assertEqual(sorted(entries), ["actions=read", "contents=read", "issues=read", "pull-requests=read"])
 
     def test_it_holds_no_secrets(self):
         job = _yq(".jobs.settle | tojson")
@@ -77,16 +78,29 @@ class SettleJobTest(unittest.TestCase):
         self.assertEqual(step_field("settle", "check", ".env.SETTLE_MINUTES"), "${{ inputs.settle-minutes }}")
         self.assertEqual(step_field("settle", "check", '."continue-on-error"'), "true")
 
+    def test_its_step_gets_the_review_agent_whose_attestations_count(self):
+        self.assertEqual(step_field("settle", "check", ".env.REVIEW_AGENT"), "${{ inputs.review-agent }}")
+
     def test_the_settle_wait_is_an_input_of_five_minutes_by_default(self):
         self.assertEqual(_yq('.on.workflow_call.inputs."settle-minutes".type').strip(), "number")
         self.assertEqual(_yq('.on.workflow_call.inputs."settle-minutes".default').strip(), "5")
 
-    def test_its_timeout_leaves_room_for_the_longest_wait(self):
-        found = re.search(r"^MAX_MINUTES = ([0-9]+)$", (STEPS_DIR / "settle.py").read_text(encoding="utf-8"), re.M)
-        if found is None:
-            self.fail("steps/settle.py has no MAX_MINUTES line")
-        # The wait, then at most two of the shared helper's 30-second requests' worth, and the checkout.
-        self.assertGreaterEqual(int(_yq('.jobs.settle."timeout-minutes"').strip()), int(found.group(1)) + 5)
+    def test_its_timeout_leaves_room_for_the_longest_wait_and_every_request(self):
+        source = (STEPS_DIR / "settle.py").read_text(encoding="utf-8")
+        minutes = re.search(r"^MAX_MINUTES = ([0-9]+)$", source, re.M)
+        pages = re.search(r"^MAX_REVIEW_PAGES = ([0-9]+)$", source, re.M)
+        event_pages = re.search(r"^MAX_EVENT_PAGES = ([0-9]+)$", source, re.M)
+        count = re.search(r"^COUNT_SECONDS = ([0-9]+)$", source, re.M)
+        if minutes is None or pages is None or event_pages is None or count is None:
+            self.fail("steps/settle.py has no MAX_MINUTES, MAX_REVIEW_PAGES, MAX_EVENT_PAGES or COUNT_SECONDS line")
+        # The wait, then the shared helper's 30-second limit for each request: the pull request, each page of its
+        # reviews, each page of its events, the ancestry comparison, the two comparisons with the base branch, and the
+        # comparison of their two merge bases when they differ. Then the Push review limit's count and pause comment
+        # check (each may run one 30-second request past its time). Two minutes for the checkout.
+        requests = 1 + int(pages.group(1)) + int(event_pages.group(1)) + 1 + 3
+        count_minutes = 2 * (int(count.group(1)) + 30) / 60
+        needed = int(minutes.group(1)) + -(-requests * 30 // 60) + count_minutes + 2
+        self.assertGreaterEqual(int(_yq('.jobs.settle."timeout-minutes"').strip()), needed)
 
 
 class FireJobTest(unittest.TestCase):
@@ -105,6 +119,7 @@ class FireJobTest(unittest.TestCase):
             ("success", SETTLE_FAILED),
             ("success", {"decision": "skip", "reason": "draft"}),
             ("success", {"decision": "skip", "reason": "closed"}),
+            ("success", {"decision": "skip", "reason": "diff-unchanged"}),
             ("failure", PUSH),
             ("failure", None),
             ("skipped", None),
@@ -152,6 +167,82 @@ class ReactJobTest(unittest.TestCase):
                 self.assertFalse(runs("react", self.context(decision=decision)))
 
 
+class PushReviewLimitTest(unittest.TestCase):
+    def test_the_limit_is_an_input_of_three_by_default(self):
+        self.assertEqual(_yq('.on.workflow_call.inputs."push-review-limit".type').strip(), "number")
+        self.assertEqual(_yq('.on.workflow_call.inputs."push-review-limit".default').strip(), "3")
+
+    def test_the_settle_step_gets_the_limit_the_calling_workflow_and_this_run(self):
+        self.assertEqual(step_field("settle", "check", ".env.PUSH_REVIEW_LIMIT"), "${{ inputs.push-review-limit }}")
+        # In a reusable workflow, the github context is the caller's: github.workflow_ref names the calling workflow.
+        self.assertEqual(step_field("settle", "check", ".env.WORKFLOW_REF"), "${{ github.workflow_ref }}")
+        self.assertEqual(step_field("settle", "check", ".env.RUN_ID"), "${{ github.run_id }}")
+
+    def test_the_settle_job_passes_on_whether_to_post_the_pause_comment(self):
+        output = _yq('.jobs.settle.outputs."pause-comment"').strip()
+        self.assertEqual(output, "${{ steps.check.outputs.pause-comment }}")
+
+    def test_the_fire_job_keeps_its_id_as_its_name_which_the_count_looks_for(self):
+        self.assertEqual(_yq(".jobs.fire.name").strip(), "null")
+
+
+class RecordJobTest(unittest.TestCase):
+    def context(self, sent="true", fire_result="success", decision=PUSH):
+        return needs(decision, "success", decision, fire={"result": fire_result, "outputs": {"sent": sent}})
+
+    def test_it_runs_after_the_fire_job_only_when_the_request_was_sent(self):
+        self.assertEqual(_yq(".jobs.record.needs[]").split(), ["decide", "fire"])
+        for decision in (PUSH, READY, COMMENT, REQUESTED):
+            with self.subTest(kind=decision["kind"]):
+                self.assertTrue(runs("record", self.context(decision=decision)))
+        self.assertFalse(runs("record", self.context(sent="")))
+        self.assertFalse(runs("record", self.context(sent="", fire_result="skipped")))
+        self.assertFalse(runs("record", self.context(fire_result="failure")))
+        self.assertFalse(runs("record", self.context(), cancelled=True))
+
+    def test_its_name_says_which_kind_of_request_was_sent_for_which_pull_request(self):
+        name = _yq(".jobs.record.name").strip()
+        context = {"needs": needs(COMMENT)}
+        rendered = re.sub(r"\$\{\{(.*?)\}\}", lambda match: Expression(match.group(1), context).render(), name)
+        self.assertEqual(rendered, "sent: comment-command request for pull request 42")
+        # steps/settle.py reads that name back.
+        settle = (STEPS_DIR / "settle.py").read_text(encoding="utf-8")
+        self.assertIn('SENT_PREFIX = "sent: "', settle)
+        self.assertIn("request for pull request ([1-9][0-9]*)", settle)
+
+
+class PauseJobTest(unittest.TestCase):
+    def context(self, pause_comment="true", decision=None, settle_result="success"):
+        settled = {"decision": "skip", "reason": "push-review-limit"} if decision is None else decision
+        context = needs(PUSH, settle_result, settled)
+        context["settle"]["outputs"]["pause-comment"] = pause_comment
+        return context
+
+    def test_it_runs_after_the_settle_job_only_to_post_the_pause_comment(self):
+        self.assertEqual(_yq(".jobs.pause.needs[]").split(), ["decide", "settle"])
+        self.assertTrue(runs("pause", self.context()))
+        self.assertFalse(runs("pause", self.context(pause_comment="")))
+        self.assertFalse(runs("pause", self.context(decision=SUPERSEDED)))
+        self.assertFalse(runs("pause", self.context(decision=PUSH)))
+        self.assertFalse(runs("pause", self.context(settle_result="failure")))
+        self.assertFalse(runs("pause", self.context(), cancelled=True))
+
+    def test_it_never_runs_for_another_kind(self):
+        for decision in (READY, COMMENT, REQUESTED):
+            with self.subTest(kind=decision["kind"]):
+                self.assertFalse(runs("pause", needs(decision)))
+
+    def test_its_step_gets_the_decision_the_review_agent_and_the_limit(self):
+        self.assertEqual(step_field("pause", "comment", ".env.DECISION"), "${{ needs.decide.outputs.decision }}")
+        self.assertEqual(step_field("pause", "comment", ".env.REVIEW_AGENT"), "${{ inputs.review-agent }}")
+        self.assertEqual(step_field("pause", "comment", ".env.PUSH_REVIEW_LIMIT"), "${{ inputs.push-review-limit }}")
+        self.assertEqual(step_field("pause", "comment", ".env.GITHUB_TOKEN"), "${{ github.token }}")
+        self.assertEqual(step_field("pause", "comment", '."continue-on-error"'), "true")
+
+    def test_it_holds_no_secrets(self):
+        self.assertNotIn("secrets.", _yq(".jobs.pause | tojson"))
+
+
 class DecisionOutputTest(unittest.TestCase):
     def output(self, context):
         value = _yq(".on.workflow_call.outputs.decision.value").strip()
@@ -159,7 +250,9 @@ class DecisionOutputTest(unittest.TestCase):
         return Expression(value, {"jobs": jobs}).render()
 
     def test_it_is_the_settle_jobs_decision_for_a_push(self):
-        for decision in (PUSH, SUPERSEDED, SETTLE_FAILED):
+        limit = {"decision": "skip", "reason": "push-review-limit"}
+        limit_failed = {"decision": "skip", "reason": "push-review-limit-check-failed"}
+        for decision in (PUSH, SUPERSEDED, SETTLE_FAILED, limit, limit_failed):
             with self.subTest(decision=decision):
                 self.assertEqual(self.output(needs(PUSH, "success", decision)), compact(decision))
 

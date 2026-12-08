@@ -191,6 +191,10 @@ class SelfTestWorkflowTest(unittest.TestCase):
         # A minute, so a run for a push stays quick, and two pushes within it still test the superseded skip.
         self.assertEqual(value('.jobs.review.with."settle-minutes"'), "1")
 
+    def test_it_passes_a_push_review_limit_high_enough_not_to_pause_a_test(self):
+        # The highest limit the review workflow takes, rather than 0, so the count still runs on every push.
+        self.assertEqual(value('.jobs.review.with."push-review-limit"'), "100")
+
     def test_it_never_names_the_real_routines_trigger_or_token(self):
         text = SELF_TEST.read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"secrets\.CLAUDE_ROUTINE_TOKEN\b", text))
@@ -400,12 +404,19 @@ class SelfTestWorkflowTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"github.event.requested_reviewer.login == '{agent}'", value(f".jobs.{job}.if"))
 
+    def test_the_verify_step_reads_the_attestations_of_the_review_workflows_review_agent(self):
+        # A diff-unchanged skip is checked against this login's last review attestation, so it must be the login the
+        # review workflow's settle job compared with: its review-agent input, which the review job leaves as it is.
+        agent = _yq('.on.workflow_call.inputs."review-agent".default').strip()
+        self.assertNotIn("review-agent", value(".jobs.review.with // {} | keys | .[]"))
+        self.assertEqual(value('.jobs.verify.steps[] | select(.id == "verify") | .env.REVIEW_AGENT'), agent)
+
     def test_the_verify_job_waits_for_the_review_job_and_only_reads(self):
         self.assertEqual(value(".jobs.verify.needs"), "review")
         self.assertEqual(value(".jobs.verify.if"), "${{ !cancelled() && needs.review.result != 'skipped' }}")
         self.assertEqual(
             value('.jobs.verify.permissions | to_entries | map(.key + "=" + .value) | .[]').split(),
-            ["issues=read", "pull-requests=read"],
+            ["contents=read", "issues=read", "pull-requests=read"],
         )
 
     def test_the_verify_job_is_told_which_event_started_the_run(self):

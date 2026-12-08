@@ -97,8 +97,8 @@ class CheckoutStepsTest(unittest.TestCase):
     def jobs(self):
         return sorted({job for job, _ in file_steps()})
 
-    def test_the_decide_settle_fire_and_react_jobs_check_out_this_repository(self):
-        self.assertEqual(self.jobs(), ["decide", "fire", "react", "settle"])
+    def test_the_decide_settle_fire_react_and_pause_jobs_check_out_this_repository(self):
+        self.assertEqual(self.jobs(), ["decide", "fire", "pause", "react", "settle"])
 
     def test_each_checkout_is_the_same_apart_from_its_name_and_sparse_patterns(self):
         # Compared value by value, because each yq prints a whole step differently (one keeps its comments).

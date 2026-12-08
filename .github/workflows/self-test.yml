@@ -139,8 +139,13 @@ jobs:
       || startsWith(github.event.comment.body, format('@cipherstash-agent review{0}', fromJSON('"\n"')))
       || startsWith(github.event.comment.body, format('@cipherstash-agent review{0}', fromJSON('"\r\n"')))))
     # The review workflow's jobs can hold no more than this, and GitHub refuses to start it if a job asks for more,
-    # even one that will not run. Only its react job uses it, to add the 👀 reaction to a comment command.
+    # even one that will not run. Its react job uses issues: write and pull-requests: write to add the 👀 reaction to a
+    # comment command, its settle job uses contents: read to compare commits for the unchanged-push check and
+    # actions: read to count the Push reviews sent, and its pause job uses pull-requests: write to say Push reviews are
+    # paused.
     permissions:
+      actions: read
+      contents: read
       issues: write
       pull-requests: write
     uses: $/.github/workflows/claude-review.yml
@@ -149,6 +154,9 @@ jobs:
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
       # A short settle wait, so a run for a push stays quick. Two pushes within a minute still test the superseded skip.
       settle-minutes: 1
+      # The highest Push review limit, so the count runs on every push here but never pauses a test, whose verify job
+      # would fail on the push-review-limit skip.
+      push-review-limit: 100
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}
       CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}
@@ -162,9 +170,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Reads the pull request's comments, and a comment's reactions, and for a push the settle wait skipped, the pull
-    # request itself. This repository is public, so the checkout below needs no contents permission, as the review
-    # workflow's own jobs show.
+    # request itself and its reviews. contents: read is for a diff-unchanged skip's comparisons of commits only: this
+    # repository is public, so the checkout below needs no contents permission.
     permissions:
+      contents: read
       issues: read
       pull-requests: read
     env:
@@ -188,13 +197,19 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DECISION: ${{ needs.review.outputs.decision }}
           SENT: ${{ needs.review.outputs.sent }}
-          # The settle job's own decision, empty when it did not run: a push's superseded, draft or closed skip passes
-          # only when the settle wait made it.
+          # The settle job's own decision, empty when it did not run: a push's superseded, draft, closed or
+          # diff-unchanged skip passes only when the settle wait made it.
           SETTLE_DECISION: ${{ needs.review.outputs.settle-decision }}
           # For a push the settle wait skipped: the pull request to read and the commit after the push, so the step
           # can check the pull request is in the state the skip names. Empty for other events.
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
           PUSHED_COMMIT: ${{ github.event.after }}
+          # For a push the settle wait skipped as diff-unchanged: the commit before the push, which the reviewed commit
+          # must be or be an ancestor of. Empty for other events.
+          BEFORE_COMMIT: ${{ github.event.before }}
+          # The review agent whose review attestation must name the commit a diff-unchanged skip compared with: the
+          # review workflow's review-agent input, which the review job leaves at its default.
+          REVIEW_AGENT: cipherstash-agent
           # Which event started this run, so the step can check the request was of the kind that event makes.
           EVENT_NAME: ${{ github.event_name }}
           EVENT_ACTION: ${{ github.event.action }}
