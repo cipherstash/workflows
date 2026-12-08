@@ -171,6 +171,32 @@ If you set the `review-agent` input, change both `cipherstash-agent` reviewer ch
 
 A caller copied before this change filters comments on a mention of `@cipherstash-agent`. That filter drops a comment command set with `comment-command` that does not mention the agent, so update the caller's `if:` before setting the input.
 
+#### Choosing the trigger events
+
+The `trigger-events` input lists the trigger events the repository accepts, as a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`.
+Names are matched ignoring spaces and the case of ASCII letters, so `Opened,Marked-Ready` and `opened, marked-ready` mean the same.
+For example, this caller reviews a pull request when it is opened, and not again when a draft is marked ready:
+
+```yaml
+jobs:
+  review:
+    uses: cipherstash/workflows/.github/workflows/claude-review.yml@<commit>
+    with:
+      routine-trigger-id: ${{ vars.CLAUDE_ROUTINE_TRIGGER_ID }}
+      app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
+      trigger-events: "opened, comment-command, requested-reviewer"
+```
+
+- A trigger event the list leaves out is skipped as `trigger-event-off`, before any other check and before any membership lookup. The run stays green, and its summary gives the reason.
+- A trigger event the list names is decided by the rules above.
+- A name that is not a trigger event, such as `ready` or a typo, skips every event as `trigger-events-invalid`, and the run shows an error. So a typo cannot turn a trigger event off without anyone noticing.
+- Empty, the default, accepts every trigger event, so a caller that does not set the input behaves as before, Push included if it lists `synchronize`.
+
+The input chooses only among the events the caller's `on:` block delivers. A reusable workflow cannot subscribe to events, so a trigger event whose event the `on:` block leaves out never reaches the decision, whatever the input says. To accept Push, add `synchronize` to the `on:` block and, if the caller sets `trigger-events`, add `push` to it (see [Turning on Push reviews](#turning-on-push-reviews)).
+
+The input works the same with owner authorization.
+Pin a release that has the `trigger-events` input before setting it: GitHub refuses to start a caller that passes an input the workflow does not have.
+
 #### Turning on Push reviews
 
 Push reviews are off unless the caller asks for them.
@@ -183,6 +209,7 @@ on:
 ```
 
 The calling job must also grant `contents: read`, as the example caller does, so the `settle` job can compare commits to find a push that changes nothing (see [Unchanged pushes](#unchanged-pushes)). GitHub refuses to start the reusable workflow if a caller grants less than a job asks for, even a job that does not run, so a caller that pins a release with this check needs it whether or not it turns on Push reviews.
+If the caller sets the `trigger-events` input, also add `push` to it (see [Choosing the trigger events](#choosing-the-trigger-events)); without it, every push is skipped as `trigger-event-off`.
 Nothing else changes: the calling job's `if:` already lets every `synchronize` event through.
 The example caller does not list `synchronize`, and its header says how to add it.
 
@@ -224,6 +251,8 @@ Every trigger event works as for an organisation's repository, with the owner in
 - **Comment command**: the owner's comment whose first line starts with the default `@cipherstash-agent review`.
 - **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped.
 - **Push**, when the caller lists `synchronize` (see [Turning on Push reviews](#turning-on-push-reviews)): commits pushed to a pull request whose author is the owner, or the review agent. Drafts, closed pull requests, forks, and bots' pull requests and pushes are still skipped.
+
+The `trigger-events` input chooses among them as for any repository (see [Choosing the trigger events](#choosing-the-trigger-events)).
 
 A request from anyone else, a contributor or a collaborator included, is skipped as `not-the-repository-owner`.
 A repository owned by an organisation authorizes nobody with owner authorization: every request that reaches the check is skipped as `owner-authorization-on-a-non-user-repository`, and the run shows an error.
@@ -274,6 +303,7 @@ As for any caller, the comment command works only once this file is on the defau
 | `review-agent` | no | `cipherstash-agent` | The login of the review agent. |
 | `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
 | `comment-command` | no | empty | The text that starts a comment command, such as `@project-helper inspect`. Empty keeps `@<review-agent> review`. See [Choosing the comment command](#choosing-the-comment-command). |
+| `trigger-events` | no | empty | The trigger events the repository accepts, a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and case. Empty accepts every trigger event. A trigger event left out is skipped as `trigger-event-off`; a name that is not a trigger event skips every event as `trigger-events-invalid`. See [Choosing the trigger events](#choosing-the-trigger-events). |
 
 `CLAUDE_ROUTINE_TOKEN` is required.
 `CLAUDE_REVIEW_APP_PRIVATE_KEY` is needed for `team` authorization and not used with `owner` authorization.
@@ -332,6 +362,7 @@ One JSON object:
 | `event` | The event payload GitHub delivers. |
 | `review_agent` | The review agent's login. |
 | `comment_command` | Optional. The comment command the caller chose, from the `comment-command` input. Missing, not a string, or blank after trimming means `@<review_agent> review`. |
+| `trigger_events` | Optional. The trigger events the caller accepts, from the `trigger-events` input. Missing, not a string, or only spaces accepts every trigger event. |
 | `authorization` | Optional. `"team"` or `"owner"`, from the workflow's `authorization` input. Missing means `"team"`. |
 | `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. Not read with `"owner"` authorization. |
 | `run_url` | Optional. The link to the workflow run that sends the request, either a run's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890`, or a run attempt's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890/attempts/2`. The `decide` job sets the attempt's link from the runner's `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. |
@@ -374,6 +405,8 @@ Exactly one of:
 | Reason | When |
 | --- | --- |
 | `not-a-review-request` | The event is not a review request, or has no author, comment author or sender to act as the requester (a payload whose `user` or `sender` is `null`). For example a pull request labelled or edited, a comment on an issue rather than a pull request, an edited or deleted comment, or a review requested from someone other than the review agent or from a team. |
+| `trigger-events-invalid` | Any event, when the `trigger-events` input names something that is not a trigger event, an empty name between two commas included. Checked first, so no membership lookup is made. The run shows an error. |
+| `trigger-event-off` | The `trigger-events` input is set and leaves out the event's trigger event. The trigger event comes from the event's name and action only: `opened` and `reopened` give `opened`, `ready_for_review` gives `marked-ready`, `review_requested` gives `requested-reviewer`, `synchronize` gives `push`, and a new comment gives `comment-command`. Checked before every other rule, so no membership lookup is made. Ends green. |
 | `comment-command-invalid` | A new pull request comment, when the `comment-command` input has a line break in it, so no comment can match it. The run shows an error. |
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
 | `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
