@@ -25,6 +25,9 @@
 # covers the earlier pushes' commits. On a private repository each push holds a runner for the wait, about 5 billed
 # minutes. Pushes to drafts, pushes by bots, and pushes to bots' pull requests or to pull requests from forks are never
 # reviewed. The pinned release must have Push reviews; an older one skips the event, so adding it early does no harm.
+# Inputs are different: the pinned release must also define every input passed in `with:`, such as `settle-minutes`,
+# `push-review-limit` or `comment-command`, because GitHub will not start this workflow if it passes an input the
+# pinned release does not have.
 #
 # Push reviews pause after 3 per pull request (pass `push-review-limit` in `with:` to change it, 0 for no limit), so an
 # agent that pushes a fix after every review cannot start reviews without end. The count starts again whenever a

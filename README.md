@@ -156,7 +156,7 @@ After 3 Push reviews of a pull request (the `push-review-limit` input), later pu
 The workflow keeps no state between runs, so the `settle` job counts each time from the calling workflow's own runs, newest first, leaving out the current run, back to the run where a person last asked for a review or to the pull request's opening.
 Each run that sent a request has a `record` job, which runs only when the routine trigger accepted the request, and whose name says which kind of request it sent for which pull request, such as `sent: push request for pull request 42`.
 The count reads the runs and their jobs through GitHub's Actions API, so the calling job must grant `actions: read`.
-It reads at most 2,000 runs and takes at most 5 minutes.
+It reads at most 2,000 runs and takes about 5 minutes at most: it makes no new request to GitHub after 5 minutes, and each request can take up to 30 seconds. When a push is past the limit, looking for an earlier pause comment can take about 5 minutes more.
 Anything but a clear count (GitHub cannot be reached, answers with an error status or a redirect, or gives a malformed answer; a run whose request was accepted or not cannot be told; too many runs; or the time runs out) skips the request with `push-review-limit-check-failed` and an error, so a broken count never sends a review and never turns the check red.
 
 ### Adding it to a repository
