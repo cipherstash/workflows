@@ -140,8 +140,9 @@ When the agent is in the `opened` event's requested reviewers, what happens depe
 - **Requested reviewer accepted** (the default, or `requested-reviewer` listed in `trigger-events`): the **Requested reviewer** request is the one that fires, so the pull request gets one review. Opened skips the opening with the reason `review-agent-requested` when no earlier skip, such as `draft`, `bot` or `fork`, applies. The Requested reviewer request works on drafts too, so a draft opened with the agent requested is reviewed as well. This needs the caller to listen for `review_requested`, as the example does: without it, that opening gets no review.
 - **Requested reviewer left out of `trigger-events`**: the Requested reviewer request skips as `trigger-event-off`, so Opened reviews the opening by its usual rules instead, if the repository accepts Opened. The pull request still gets one review. A draft is then skipped as `draft`, as for any opening.
 
-The example caller's `if:` cannot see `trigger-events`, so it lets the opening through and the reusable workflow decides. Each such opening therefore starts one short extra run: with Requested reviewer accepted, it ends green as `review-agent-requested`, with no membership lookup.
-A release older than the `review-agent-requested` skip, such as v1.0.0, reviews both the opening and the Requested reviewer request, so pin a newer release before copying this caller.
+A release older than the `review-agent-requested` skip, such as v1.0.0, reviews both the opening and the Requested reviewer request.
+So the example caller, which pins v1.0.0, drops such an opening in its `if:`, and the Requested reviewer request gives the one review.
+Once the caller pins a release with the skip, remove that part of the `if:`: the `if:` cannot see `trigger-events`, so it lets the opening through and the reusable workflow decides. Each such opening then starts one short extra run: with Requested reviewer accepted, it ends green as `review-agent-requested`, with no membership lookup.
 Only the opening is skipped: marking a pull request ready or reopening it sends no new review request, so Opened (on reopening) and Marked ready still fire then, even with the agent among the reviewers.
 
 The `opened` event lists only the reviewers picked when the pull request was created.
@@ -170,8 +171,9 @@ The `if:` does not look at the commenter's `author_association` either.
 GitHub reports `MEMBER` only for people whose membership of the organisation is public, or when the token can see private members, so a team member whose membership is private shows as `CONTRIBUTOR` or `NONE`, and a filter on the association would skip their comment command without any run or message.
 The reusable workflow's team membership check is the gate that decides who may request a review; a comment from anyone else starts a run that ends without a request (see `not-a-team-member` below).
 For `review_requested` events, the `if:` also lets through only requests for `cipherstash-agent`, so a request for another reviewer does not start the workflow. Other `pull_request` events are not filtered.
-If you set the `review-agent` input, change the `cipherstash-agent` reviewer check in the `if:` to match.
-The `if:` does not filter out a pull request opened with the agent already requested, because it cannot see the `trigger-events` input; the reusable workflow decides whether to review that opening (see above).
+If you set the `review-agent` input, change both `cipherstash-agent` reviewer checks in the `if:` to match: the `review_requested` check and the check that drops a pull request opened with the agent already requested.
+While the caller pins v1.0.0, the `if:` also drops a pull request opened with the agent already requested, because v1.0.0 would review it twice (see above).
+Once the caller pins a release with the `review-agent-requested` skip, remove that part of the `if:`: it cannot see the `trigger-events` input, so the reusable workflow decides whether to review that opening.
 
 A caller copied before this change filters comments on a mention of `@cipherstash-agent`. That filter drops a comment command set with `comment-command` that does not mention the agent, so update the caller's `if:` before setting the input.
 
@@ -193,7 +195,7 @@ jobs:
 
 - A trigger event the list leaves out is skipped as `trigger-event-off`, before any other check and before any membership lookup. The run stays green, and its summary gives the reason.
 - A trigger event the list names is decided by the rules above.
-- Leaving out `requested-reviewer` does not leave a pull request opened with the agent already requested without a review: Opened reviews that opening instead of skipping it as `review-agent-requested` (see [Claude review](#claude-review)).
+- Leaving out `requested-reviewer` does not leave a pull request opened with the agent already requested without a review: Opened reviews that opening instead of skipping it as `review-agent-requested` (see [Claude review](#claude-review)). This needs a caller whose `if:` lets that opening through, so remove the part of the example's `if:` that drops it.
 - A name that is not a trigger event, such as `ready` or a typo, skips every event as `trigger-events-invalid`, and the run shows an error. So a typo cannot turn a trigger event off without anyone noticing.
 - Empty, the default, accepts every trigger event, so a caller that does not set the input behaves as before, Push included if it lists `synchronize`.
 
