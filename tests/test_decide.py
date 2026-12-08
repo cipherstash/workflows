@@ -1,11 +1,9 @@
 """The decide job's first step, run as the workflow writes it: the decision's input it builds from the run."""
 
 import json
-import pathlib
-import tempfile
 import unittest
 
-from harness import ROOT, RUN_URL, _yq, run_step_as_written, step_field
+from harness import ROOT, RUN_URL, _yq, run_decide, step_field
 
 CASES = ROOT / "request-decision" / "cases"
 CASE = CASES / "ready-review-agent-author-fires-without-lookup"
@@ -16,21 +14,7 @@ COMMENT_CASE = CASES / "comment-command-looks-up-membership"
 class GivenAReadyRequestByTheReviewAgent(unittest.TestCase):
     def decide(self, **runner):
         event = json.loads((CASE / "input.json").read_text(encoding="utf-8"))["event"]
-        with tempfile.TemporaryDirectory() as temp:
-            event_path = pathlib.Path(temp) / "event.json"
-            event_path.write_text(json.dumps(event), encoding="utf-8")
-            result = run_step_as_written(
-                "decide",
-                "first",
-                {
-                    "REVIEW_AGENT": "cipherstash-agent",
-                    # The authorization input's default, which a real run always passes.
-                    "AUTHORIZATION": "team",
-                    "CHECKOUT_OUTCOME": "success",
-                    "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
-                },
-                runner={"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event_path), **runner},
-            )
+        result = run_decide(event, "pull_request", runner=runner)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.outputs["decision"])
 
@@ -50,22 +34,7 @@ class GivenAPullRequestComment(unittest.TestCase):
     def decide(self, body, **env):
         event = json.loads((COMMENT_CASE / "input.json").read_text(encoding="utf-8"))["event"]
         event["comment"]["body"] = body
-        with tempfile.TemporaryDirectory() as temp:
-            event_path = pathlib.Path(temp) / "event.json"
-            event_path.write_text(json.dumps(event), encoding="utf-8")
-            result = run_step_as_written(
-                "decide",
-                "first",
-                {
-                    "REVIEW_AGENT": "cipherstash-agent",
-                    # The authorization input's default, which a real run always passes.
-                    "AUTHORIZATION": "team",
-                    "CHECKOUT_OUTCOME": "success",
-                    "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
-                    **env,
-                },
-                runner={"GITHUB_EVENT_NAME": "issue_comment", "GITHUB_EVENT_PATH": str(event_path)},
-            )
+        result = run_decide(event, "issue_comment", **env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.outputs["decision"])
 

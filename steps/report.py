@@ -16,6 +16,17 @@ from typing import Any
 from helpers import error, output, report_summary, summary
 
 FAILED = '{"decision":"skip","reason":"decision-failed"}'
+# The skips that mean the workflow is set up wrongly or could not check, each with the error annotation it gets.
+ERRORS = {
+    "membership-lookup-failed": "Team membership could not be checked, so no review was requested",
+    "comment-command-invalid": (
+        "The comment-command input has a line break in it, so no comment can be a comment command"
+    ),
+    "owner-authorization-on-a-non-user-repository": (
+        "Owner authorization is set on a repository not owned by a user account, so no one can request a review"
+    ),
+    "unknown-authorization": 'The authorization input is neither "team" nor "owner", so no one can request a review',
+}
 
 
 def finished(value: str) -> dict[str, Any] | None:
@@ -36,14 +47,9 @@ try:
     if decision is None:
         error("The request decision did not finish; no review was requested")
         value, decision = FAILED, json.loads(FAILED)
-    if decision.get("reason") == "membership-lookup-failed":
-        error("Team membership could not be checked, so no review was requested")
-    if decision.get("reason") == "comment-command-invalid":
-        error("The comment-command input has a line break in it, so no comment can be a comment command")
-    if decision.get("reason") == "owner-authorization-on-a-non-user-repository":
-        error("Owner authorization is set on a repository not owned by a user account, so no one can request a review")
-    if decision.get("reason") == "unknown-authorization":
-        error('The authorization input is neither "team" nor "owner", so no one can request a review')
+    reason = decision.get("reason")
+    if isinstance(reason, str) and reason in ERRORS:
+        error(ERRORS[reason])
     # Passed on as the decision step wrote it.
     output("decision", value)
     # A Push request is not sent yet: the settle job waits for pushes to settle, then writes the final decision's line.

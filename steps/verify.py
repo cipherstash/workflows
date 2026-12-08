@@ -40,10 +40,25 @@ import re
 import sys
 import time
 import urllib.parse
-import urllib.request
 from typing import Any, NamedTuple
 
-from helpers import Unreachable, error, escaped, github_headers, send, warning
+from helpers import (
+    ATTESTATION,
+    COMMIT,
+    LOGIN,
+    MAX_COMPARISON_BYTES,
+    MAX_FILES,
+    MAX_REVIEW_PAGES,
+    PAGE_SIZE,
+    REVIEWED,
+    Unreachable,
+    api_get,
+    error,
+    escaped,
+    login_of,
+    send,
+    warning,
+)
 
 # How long to wait for the stub's reply in all, and between two reads of the comments, in seconds.
 WAIT_SECONDS = 300
@@ -56,22 +71,10 @@ REACTION_POLL_SECONDS = 5
 REACTION = "eyes"
 # The text the stub's reply starts with, as its prompt asks.
 MARKER = "integration-test: received"
-# Comments and reactions are read 100 to a page; this many pages is the most read each time.
-PAGE_SIZE = 100
+# Comments and reactions are read PAGE_SIZE to a page; this many pages is the most read each time.
 MAX_PAGES = 30
 # The most of a page's body that is read. A larger answer is not read as a page.
 MAX_BODY_BYTES = 8 * 1024 * 1024
-# The most of a comparison of two commits that is read, the most of the reviews pages read, and the most files GitHub
-# lists in a comparison: a comparison listing that many may be cut off. The same limits as the settle job's.
-MAX_COMPARISON_BYTES = 32 * 1024 * 1024
-MAX_REVIEW_PAGES = 5
-MAX_FILES = 300
-# A full commit id, and a GitHub login.
-COMMIT = re.compile(r"[0-9a-f]{40}")
-LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
-# A review attestation's first line, and the line naming the commit it reviewed, as the settle job reads them.
-ATTESTATION = re.compile(r"\A\s*## Review attestation[ \t]*\r?\n")
-REVIEWED = re.compile(r"^Reviewed `([0-9a-f]{7,40})`", re.M)
 # A hunk header: the line numbers, then the section heading, which is kept.
 HUNK = re.compile(r"@@ -[0-9]+(?:,[0-9]+)? \+[0-9]+(?:,[0-9]+)? @@(.*)")
 
@@ -109,7 +112,13 @@ class Failed(Exception):
 
 
 class NotReviewed(Exception):
-    """The settle wait skipped the push, by design, so there is no reply to wait for; the message names the reason."""
+    """The settle wait skipped the push, by design, so there is no reply to wait for. decision is the settle job's
+    skip, and reason the reason it gives."""
+
+    def __init__(self, decision: dict[str, Any]) -> None:
+        super().__init__(decision["reason"])
+        self.decision = decision
+        self.reason: str = decision["reason"]
 
 
 class Unread(Exception):
@@ -185,7 +194,7 @@ def requested_pull_request(
     if value["decision"] == "skip":
         reason = value.get("reason")
         if expected == "push" and reason in SETTLED and parsed(settle_decision) == value:
-            raise NotReviewed(str(reason))
+            raise NotReviewed(value)
         raise Failed(f"The review workflow decided not to request a review ({reason}): see its decide job")
     kind = value.get("kind")
     if kind != expected:
@@ -227,12 +236,8 @@ def triggering_comment(decision: dict[str, Any]) -> str:
 def listing_page(token: str, path: str, what: str, noun: str) -> list[Any]:
     """One page of a GitHub listing at path, such as a pull request's comments. what names the listing in messages,
     and noun its items."""
-    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
-    request = urllib.request.Request(  # noqa: S310
-        f"{os.environ['GITHUB_API_URL']}/{path}", headers=github_headers(token)
-    )
     try:
-        status, body = send(request, read_ok_bytes=MAX_BODY_BYTES + 1)
+        status, body = send(api_get(token, path), read_ok_bytes=MAX_BODY_BYTES + 1)
     except Unreachable as failure:
         raise Unread(f"Could not reach GitHub to read {what} ({failure.kind})") from None
     if status in REFUSED:
@@ -251,11 +256,7 @@ def listing_page(token: str, path: str, what: str, noun: str) -> list[Any]:
 def read_json(token: str, path: str, what: str, limit: int = MAX_BODY_BYTES) -> Any:
     """The JSON answer to a GET of the repository's path, read once, or Failed. what names the answer in messages, and
     limit is the most of it that is read: a larger answer reads as None."""
-    # The URL starts with the runner's GITHUB_API_URL, which no input can change.
-    request = urllib.request.Request(  # noqa: S310
-        f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}",
-        headers=github_headers(token),
-    )
+    request = api_get(token, f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}")
     try:
         status, body = send(request, read_ok_bytes=limit + 1)
     except Unreachable as failure:
@@ -328,7 +329,7 @@ def pull_request_changes(token: str, base: str, commit: str) -> dict[str, FileCh
     return changes
 
 
-def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str, decision: Any) -> None:
+def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str, decision: dict[str, Any]) -> None:
     """Failed unless what a diff-unchanged skip implies holds: the reviewed commit the skip names (decision's
     reviewed_sha) is named by a review attestation by the review agent, is the commit before the push or an ancestor of
     it, and the pull request adds and removes the same lines there as at the commit after the push, line numbers aside.
@@ -342,7 +343,7 @@ def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str, d
     agent = os.environ.get("REVIEW_AGENT", "")
     if not LOGIN.fullmatch(agent):
         raise Failed("REVIEW_AGENT is not a GitHub login, so the diff-unchanged skip cannot be checked")
-    reviewed = decision.get("reviewed_sha") if isinstance(decision, dict) else None
+    reviewed = decision.get("reviewed_sha")
     if not isinstance(reviewed, str) or not COMMIT.fullmatch(reviewed):
         raise Failed(
             "The settle wait's diff-unchanged skip names no reviewed commit, so the skip cannot be checked: "
@@ -376,12 +377,13 @@ def unchanged_push(token: str, number: str, pull: dict[str, Any], pushed: str, d
         )
 
 
-def settled_state(token: str, reason: str, decision: Any) -> None:
-    """Failed unless the pull request is as the settle skip reason says. Read once. For a superseded, draft or closed
+def settled_state(token: str, decision: dict[str, Any]) -> None:
+    """Failed unless the pull request is as the settle skip's reason says. Read once. For a superseded, draft or closed
     skip, it must be in that state: the skip was made after the same read by the settle job, and a pull request does
     not leave these states by itself. A diff-unchanged skip is checked by what it implies instead, because a push, a
     draft or a close after the settle job's read leaves the state it was made in. decision is the settle job's
     decision, which for a diff-unchanged skip names the reviewed commit it compared with."""
+    reason = decision["reason"]
     number = os.environ.get("PULL_REQUEST_NUMBER", "")
     pushed = os.environ.get("PUSHED_COMMIT", "")
     if not re.fullmatch(r"[1-9][0-9]*", number):
@@ -420,13 +422,6 @@ def reactions_page(token: str, comment: str, page: int) -> list[Any]:
         f"?content={REACTION}&per_page={PAGE_SIZE}&page={page}"
     )
     return listing_page(token, path, "the comment's reactions", "reactions")
-
-
-def login_of(item: dict[str, Any]) -> str | None:
-    """The login of the account in the item's user field, or None if it has none or is not a string."""
-    user = item.get("user")
-    login = user.get("login") if isinstance(user, dict) else None
-    return login if isinstance(login, str) else None
 
 
 def find_reaction(
@@ -596,12 +591,11 @@ try:
     report(wait_for_reply(token, number, url, author))
 except NotReviewed as skipped:
     try:
-        settle_decision = parsed(os.environ.get("SETTLE_DECISION", ""))
-        settled_state(os.environ.get("GITHUB_TOKEN", ""), str(skipped), settle_decision)
+        settled_state(token, skipped.decision)
     except Failed as failure:
         error(str(failure))
         sys.exit(1)
-    text = f"The settle wait skipped the push ({skipped}), so it was not reviewed: {NOT_REVIEWED[str(skipped)]}"
+    text = f"The settle wait skipped the push ({skipped}), so it was not reviewed: {NOT_REVIEWED[skipped.reason]}"
     print(f"::notice title=Push not reviewed::{escaped(text)}", flush=True)
     write_summary(f"Self-test: passed. The push was not reviewed ({skipped}): the settle wait skipped it, by design.\n")
 except Failed as failure:
