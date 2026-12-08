@@ -1,6 +1,8 @@
 """The decide job's first step, run as the workflow writes it: the decision's input it builds from the run."""
 
 import json
+import re
+import subprocess
 import unittest
 
 from harness import ROOT, RUN_URL, _yq, run_decide, step_field
@@ -60,6 +62,78 @@ class GivenAPullRequestComment(unittest.TestCase):
         self.assertEqual(_yq(f"{inputs}.type").strip(), "string")
         self.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
         self.assertEqual(_yq(f"{inputs}.default").strip(), "")
+
+
+class GivenTheTriggerEventsInput(unittest.TestCase):
+    """The decision's own rules for trigger-events are in the saved cases (trigger-events-* and owner-trigger-events-*).
+    These tests check that the decide job passes the input to the decision."""
+
+    def decide(self, case, event_name, **env):
+        event = json.loads((CASES / case / "input.json").read_text(encoding="utf-8"))["event"]
+        result = run_decide(event, event_name, **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.outputs
+
+    def test_a_trigger_event_left_out_skips_without_a_lookup(self):
+        outputs = self.decide(COMMENT_CASE.name, "issue_comment", TRIGGER_EVENTS="opened, push")
+        self.assertEqual(json.loads(outputs["decision"]), {"decision": "skip", "reason": "trigger-event-off"})
+        self.assertEqual(outputs["needs-lookup"], "false")
+
+    def test_a_trigger_event_listed_asks_for_a_membership_lookup(self):
+        outputs = self.decide(COMMENT_CASE.name, "issue_comment", TRIGGER_EVENTS="Comment-Command")
+        self.assertEqual(json.loads(outputs["decision"]), {"decision": "lookup", "requester": "octocat"})
+
+    def test_an_unknown_name_skips_as_invalid(self):
+        outputs = self.decide("opened-looks-up-membership", "pull_request", TRIGGER_EVENTS="ready")
+        self.assertEqual(json.loads(outputs["decision"]), {"decision": "skip", "reason": "trigger-events-invalid"})
+
+    def test_unset_or_empty_accepts_every_trigger_event(self):
+        for env in ({}, {"TRIGGER_EVENTS": ""}):
+            with self.subTest(env=env):
+                outputs = self.decide("push-looks-up-membership", "pull_request", **env)
+                self.assertEqual(json.loads(outputs["decision"]), {"decision": "lookup", "requester": "octocat"})
+
+    def test_the_step_reads_the_input(self):
+        self.assertEqual(step_field("decide", "first", ".env.TRIGGER_EVENTS"), "${{ inputs.trigger-events }}")
+
+    def test_the_input_is_optional_and_empty_by_default(self):
+        inputs = '.on.workflow_call.inputs."trigger-events"'
+        self.assertEqual(_yq(f"{inputs}.type").strip(), "string")
+        self.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
+        self.assertEqual(_yq(f"{inputs}.default").strip(), "")
+
+
+class TheReadmeTriggerEventsTest(unittest.TestCase):
+    """The README's section on choosing the trigger events."""
+
+    def section(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        _, heading, after = text.partition("#### Choosing the trigger events\n")
+        self.assertTrue(heading, "the README has no section on choosing the trigger events")
+        return after.split("\n#", 1)[0]
+
+    def test_shows_the_review_on_open_only_setup(self):
+        match = re.search(r"```yaml\n(.*?)```", self.section(), re.DOTALL)
+        if match is None:
+            self.fail("the section has no yaml block")
+        result = subprocess.run(
+            ["yq", "-r", '.jobs.review.with."trigger-events"', "-"],
+            input=match.group(1),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout.strip(), "opened, comment-command, requested-reviewer")
+
+    def test_names_both_skip_reasons(self):
+        for reason in ("trigger-event-off", "trigger-events-invalid"):
+            with self.subTest(reason=reason):
+                self.assertIn(f"`{reason}`", self.section())
+                self.assertIn(f"| `{reason}` |", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+    def test_says_how_to_turn_on_push(self):
+        self.assertIn("`synchronize`", self.section())
+        self.assertIn("`push`", self.section())
 
 
 if __name__ == "__main__":
