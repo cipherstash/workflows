@@ -57,7 +57,8 @@ class ExampleCallerTest(unittest.TestCase):
         self.assertFalse(runs(comment_event(on_pull_request=False)))
 
     def test_opening_with_the_review_agent_requested_starts_no_job(self):
-        # The review request for the agent that comes with it starts the one review, at any pin.
+        # The pinned release, v1.0.0, has no review-agent-requested skip, so it would review both the opening and the
+        # Requested reviewer request GitHub sends with it. The Requested reviewer request starts the one review.
         for requested in (["cipherstash-agent"], ["monalisa", "CipherStash-Agent"]):
             for draft in (False, True):
                 with self.subTest(requested=requested, draft=draft):

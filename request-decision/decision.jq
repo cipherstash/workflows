@@ -90,14 +90,28 @@ def request($kind; $requester; $number; $url):
 def gate_author($pr; $fire):
   if is_review_agent($pr.user.login) then $fire else gate($pr.user.login; $fire) end;
 
+# The trigger events the caller accepts, from the trigger_events input: a comma-separated list, each name matched
+# ignoring whitespace and ASCII case. Null when the input is missing, not a string, or holds only whitespace, which
+# accepts every trigger event.
+def accepted_trigger_events:
+  .trigger_events
+  | if type == "string" then gsub("\\s"; "") | ascii_downcase else "" end
+  | if . == "" then null else split(",") end;
+
+# Whether $accepted, the list accepted_trigger_events returns, accepts the trigger event $name: every trigger event is
+# accepted when trigger_events is not set.
+def accepts($accepted; $name): $accepted == null or any($accepted[]; . == $name);
+
 # Opened and Marked ready: a non-draft pull request opened or reopened (Opened, kind "opened"), or a draft marked ready
 # for review (Marked ready, kind "marked-ready"). Both follow the same rules. The requester is the author. A pull
 # request the review agent opened is reviewed without a lookup: the agent opens most pull requests, and they need
 # review too.
 # A pull request opened with the review agent already in its Reviewers box also sends a review request for the agent,
-# which the requested reviewer path handles (drafts included), so Opened skips the opening rather than review it twice.
+# which the requested reviewer path handles (drafts included), so when the caller accepts Requested reviewer, Opened
+# skips the opening rather than review it twice. When the caller leaves Requested reviewer out of trigger_events, that
+# request skips as trigger-event-off, so Opened reviews the opening instead, and the pull request still gets a review.
 # Only on opening: marking ready or reopening sends no new review request, so those still fire.
-def opened_or_marked_ready($kind):
+def opened_or_marked_ready($kind; $accepted):
   . as $input
   | .event.pull_request as $pr
   | request($kind; $pr.user.login; $pr.number; $pr.html_url) as $fire
@@ -107,6 +121,7 @@ def opened_or_marked_ready($kind):
     elif $pr.user.type == "Bot" then skip("bot")
     elif fork($pr) then skip("fork")
     elif .event.action == "opened" and any($pr.requested_reviewers[]?.login; . as $l | $input | is_review_agent($l))
+      and accepts($accepted; "requested-reviewer")
     then skip("review-agent-requested")
     else gate_author($pr; $fire)
     end;
@@ -248,25 +263,20 @@ def requested_reviewer:
     else gate_person($sender; $fire)
     end;
 
+# The trigger event of each pull_request action that has one.
+def pull_request_trigger_events:
+  {opened: "opened", reopened: "opened", ready_for_review: "marked-ready", review_requested: "requested-reviewer",
+   synchronize: "push"};
+
 # The trigger event of the input's event, from the event's name and action only, or null when the event is none.
 def trigger_event:
-  if .event_name == "pull_request" then
-    {opened: "opened", reopened: "opened", ready_for_review: "marked-ready", review_requested: "requested-reviewer",
-     synchronize: "push"}[.event.action | strings] // null
+  if .event_name == "pull_request" then pull_request_trigger_events[.event.action | strings] // null
   elif .event_name == "issue_comment" and .event.action == "created" then "comment-command"
   else null
   end;
 
-# The trigger events the caller accepts, from the trigger_events input: a comma-separated list, each name matched
-# ignoring whitespace and ASCII case. Null when the input is missing, not a string, or holds only whitespace, which
-# accepts every trigger event.
-def accepted_trigger_events:
-  .trigger_events
-  | if type == "string" then gsub("\\s"; "") | ascii_downcase else "" end
-  | if . == "" then null else split(",") end;
-
 # The names a trigger_events input may list.
-def trigger_event_names: ["opened", "marked-ready", "comment-command", "requested-reviewer", "push"];
+def trigger_event_names: [pull_request_trigger_events[]] + ["comment-command"] | unique;
 
 trigger_event as $trigger_event
 | accepted_trigger_events as $accepted
@@ -275,17 +285,15 @@ trigger_event as $trigger_event
 | if $accepted != null and ($accepted - trigger_event_names | length) > 0
 then skip("trigger-events-invalid")
 # A trigger event the caller does not accept skips before any other check, so it costs no membership lookup.
-elif $trigger_event != null and $accepted != null and ($accepted | any(. == $trigger_event) | not)
+elif $trigger_event != null and (accepts($accepted; $trigger_event) | not)
 then skip("trigger-event-off")
-elif .event_name == "pull_request" and (.event.action | IN("opened", "reopened"))
-then opened_or_marked_ready("opened")
-elif .event_name == "pull_request" and .event.action == "ready_for_review"
-then opened_or_marked_ready("marked-ready")
-elif .event_name == "pull_request" and .event.action == "synchronize"
+elif $trigger_event == "opened" or $trigger_event == "marked-ready"
+then opened_or_marked_ready($trigger_event; $accepted)
+elif $trigger_event == "push"
 then push
-elif .event_name == "pull_request" and .event.action == "review_requested"
+elif $trigger_event == "requested-reviewer"
 then requested_reviewer
-elif .event_name == "issue_comment"
+elif $trigger_event == "comment-command"
 then comment_command
 else skip("not-a-review-request")
 end
