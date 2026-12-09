@@ -284,7 +284,7 @@ The workflow has three outputs, for a caller that checks what happened, such as 
 
 | Output | What it is |
 | --- | --- |
-| `decision` | The final request decision, as JSON, such as `{"decision":"skip","reason":"draft"}`. See [Output](#output). For a Push request, it is the decision after the settle wait, such as `{"decision":"skip","reason":"superseded"}`. |
+| `decision` | The final request decision, as JSON, such as `{"decision":"skip","reason":"draft"}`. See [Output](#output). For a Push request, it is the decision after the settle wait, such as `{"decision":"skip","reason":"superseded"}`. Its `kind` is no longer `ready` after v1.0.0, but `opened` or `marked-ready`: see [Output](#output) before moving a pin past v1.0.0. |
 | `settle-decision` | The settle job's decision, as JSON, for a Push request the decide job passed on to the settle wait; otherwise empty. A skip in `decision` that matches it was made by the settle wait. |
 | `sent` | `true` only when the trigger endpoint accepted the review request; otherwise empty. |
 
@@ -344,6 +344,7 @@ Exactly one of:
 - `{"decision": "lookup", "requester": "<login>"}`: look up whether the requester is a team member, then run the decision again with `membership` set. Only returned with `team` authorization, when `membership` is `null`.
 - `{"decision": "fire", "kind": "<kind>", "requester": "<login>", "pull_request": {"number": <n>, "url": "<url>"}, "react": <true or false>, "text": "<request text>"}`: send `{"text": <text>}` to the trigger endpoint, then add the 👀 reaction if `react` is `true`.
   `kind` names the trigger event: `opened` (a pull request opened or reopened), `marked-ready` (a draft marked ready for review), `comment-command`, `requested-reviewer` or `push`.
+  `opened` and `marked-ready` are new since v1.0.0. They replace `ready`, the one kind v1.0.0 gives for both. A caller that tests the kind, such as `fromJSON(needs.review.outputs.decision).kind == 'ready'`, must test for `opened` and `marked-ready` instead when it moves its pin to the first release that has them: a test for `ready` then never matches, and nothing reports it. The request text's `Kind of review request:` line changes the same way.
   A comment command's decision also has `comment_id`, the comment to react to, and `instructions`, the comment's instructions or `null` if it has none. Only a comment command reacts.
   A push's decision also has `before_sha` and `head_sha`, the commits before and after the push, so later jobs can check them without reading the event again. Each is `null` if the event's `before` or `after` is not a 40-character lower-case hex commit id.
   The text starts with two paragraphs: `Review pull request #<n> in <owner/repo>: <url>`, then `Kind of review request: <kind>.`, which names the kind of review request.
