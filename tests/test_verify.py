@@ -166,33 +166,18 @@ class GivenTheStubReplies(VerifyTest):
 
 
 class GivenEachKindOfRequest(VerifyTest):
-    def test_an_opened_request_for_an_opened_or_reopened_event_passes(self):
-        for action in ("opened", "reopened"):
+    def test_a_request_of_the_kind_the_event_makes_passes(self):
+        for action, kind in (
+            ("opened", "opened"),
+            ("reopened", "opened"),
+            ("ready_for_review", "marked-ready"),
+            ("review_requested", "requested-reviewer"),
+            ("synchronize", "push"),
+        ):
             with self.subTest(action=action):
-                self.assert_passed(self.verify({PAGE_1: page(comment(REPLY))}, EVENT_ACTION=action))
-
-    def test_a_marked_ready_request_for_a_ready_for_review_event_passes(self):
-        reply = f"integration-test: received marked-ready request from {RUN_URL}"
-        result = self.verify(
-            {PAGE_1: page(comment(reply))},
-            EVENT_ACTION="ready_for_review",
-            DECISION=fire_decision("marked-ready"),
-        )
-        self.assert_passed(result)
-
-    def test_a_requested_reviewer_request_for_a_review_requested_event_passes(self):
-        reply = f"integration-test: received requested-reviewer request from {RUN_URL}"
-        result = self.verify(
-            {PAGE_1: page(comment(reply))},
-            EVENT_ACTION="review_requested",
-            DECISION=fire_decision("requested-reviewer"),
-        )
-        self.assert_passed(result)
-
-    def test_a_push_request_for_a_synchronize_event_passes(self):
-        reply = f"integration-test: received push request from {RUN_URL}"
-        result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION="synchronize", DECISION=fire_decision("push"))
-        self.assert_passed(result)
+                reply = f"integration-test: received {kind} request from {RUN_URL}"
+                result = self.verify({PAGE_1: page(comment(reply))}, EVENT_ACTION=action, DECISION=fire_decision(kind))
+                self.assert_passed(result)
 
     def test_a_request_of_another_kind_than_the_event_makes_fails_without_reading_comments(self):
         for action, kind, expected in (
