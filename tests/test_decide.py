@@ -1,16 +1,22 @@
 """The decide job's first step, run as the workflow writes it: the decision's input it builds from the run."""
 
 import json
-import re
-import subprocess
 import unittest
 
-from harness import ROOT, RUN_URL, _yq, run_decide, step_field
+from harness import README, ROOT, RUN_URL, _yq, readme_after, run_decide, step_field, yaml_block_query
 
 CASES = ROOT / "request-decision" / "cases"
 CASE = CASES / "opened-review-agent-author-fires-without-lookup"
 # A team member's pull request comment, before the membership lookup.
 COMMENT_CASE = CASES / "comment-command-looks-up-membership"
+
+
+def assert_optional_string_input(test, name):
+    """Checks that the reusable workflow's input name is an optional string, empty by default."""
+    inputs = f'.on.workflow_call.inputs."{name}"'
+    test.assertEqual(_yq(f"{inputs}.type").strip(), "string")
+    test.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
+    test.assertEqual(_yq(f"{inputs}.default").strip(), "")
 
 
 class GivenAnOpenedRequestByTheReviewAgent(unittest.TestCase):
@@ -58,10 +64,7 @@ class GivenAPullRequestComment(unittest.TestCase):
         self.assertEqual(step_field("decide", "first", ".env.COMMENT_COMMAND"), "${{ inputs.comment-command }}")
 
     def test_the_input_is_optional_and_empty_by_default(self):
-        inputs = '.on.workflow_call.inputs."comment-command"'
-        self.assertEqual(_yq(f"{inputs}.type").strip(), "string")
-        self.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
-        self.assertEqual(_yq(f"{inputs}.default").strip(), "")
+        assert_optional_string_input(self, "comment-command")
 
 
 class GivenTheTriggerEventsInput(unittest.TestCase):
@@ -97,43 +100,34 @@ class GivenTheTriggerEventsInput(unittest.TestCase):
         self.assertEqual(step_field("decide", "first", ".env.TRIGGER_EVENTS"), "${{ inputs.trigger-events }}")
 
     def test_the_input_is_optional_and_empty_by_default(self):
-        inputs = '.on.workflow_call.inputs."trigger-events"'
-        self.assertEqual(_yq(f"{inputs}.type").strip(), "string")
-        self.assertIn(_yq(f"{inputs}.required").strip(), ("false", "null"))
-        self.assertEqual(_yq(f"{inputs}.default").strip(), "")
+        assert_optional_string_input(self, "trigger-events")
 
 
 class TheReadmeTriggerEventsTest(unittest.TestCase):
     """The README's section on choosing the trigger events."""
 
-    def section(self):
-        text = (ROOT / "README.md").read_text(encoding="utf-8")
-        _, heading, after = text.partition("#### Choosing the trigger events\n")
-        self.assertTrue(heading, "the README has no section on choosing the trigger events")
-        return after.split("\n#", 1)[0]
+    def setUp(self):
+        after = readme_after("#### Choosing the trigger events")
+        if after is None:
+            self.fail("the README has no section on choosing the trigger events")
+        self.section = after.split("\n#", 1)[0]
 
     def test_shows_the_review_on_open_only_setup(self):
-        match = re.search(r"```yaml\n(.*?)```", self.section(), re.DOTALL)
-        if match is None:
+        result = yaml_block_query(self.section, '.jobs.review.with."trigger-events"')
+        if result is None:
             self.fail("the section has no yaml block")
-        result = subprocess.run(
-            ["yq", "-r", '.jobs.review.with."trigger-events"', "-"],
-            input=match.group(1),
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertEqual(result.stdout.strip(), "opened, comment-command, requested-reviewer")
+        self.assertEqual(result, "opened, comment-command, requested-reviewer")
 
     def test_names_both_skip_reasons(self):
+        readme = README.read_text(encoding="utf-8")
         for reason in ("trigger-event-off", "trigger-events-invalid"):
             with self.subTest(reason=reason):
-                self.assertIn(f"`{reason}`", self.section())
-                self.assertIn(f"| `{reason}` |", (ROOT / "README.md").read_text(encoding="utf-8"))
+                self.assertIn(f"`{reason}`", self.section)
+                self.assertIn(f"| `{reason}` |", readme)
 
     def test_says_how_to_turn_on_push(self):
-        self.assertIn("`synchronize`", self.section())
-        self.assertIn("`push`", self.section())
+        self.assertIn("`synchronize`", self.section)
+        self.assertIn("`push`", self.section)
 
 
 if __name__ == "__main__":
