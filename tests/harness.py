@@ -289,6 +289,7 @@ def run_decide(event, event_name, runner=None, **env):
             {
                 "REVIEW_AGENT": "cipherstash-agent",
                 "AUTHORIZATION": "team",
+                "REVIEW_DRAFTS": "false",
                 "CHECKOUT_OUTCOME": "success",
                 "REQUEST_DECISION_FILE": str(ROOT / "request-decision" / "decision.jq"),
                 **env,

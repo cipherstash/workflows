@@ -21,12 +21,19 @@ def assert_optional_string_input(test, name):
     test.assertEqual(_yq(f"{inputs}.default").strip(), "")
 
 
+def decide(test, case, event_name, edit=None, runner=None, **env):
+    """Runs the decide step on the event of the saved case, changed by edit when given, and returns its decision."""
+    event = json.loads((case / "input.json").read_text(encoding="utf-8"))["event"]
+    if edit is not None:
+        edit(event)
+    result = run_decide(event, event_name, runner=runner, **env)
+    test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    return json.loads(result.outputs["decision"])
+
+
 class GivenAnOpenedRequestByTheReviewAgent(unittest.TestCase):
     def decide(self, **runner):
-        event = json.loads((CASE / "input.json").read_text(encoding="utf-8"))["event"]
-        result = run_decide(event, "pull_request", runner=runner)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return json.loads(result.outputs["decision"])
+        return decide(self, CASE, "pull_request", runner=runner)
 
     def test_the_request_text_includes_a_link_to_this_run_attempt(self):
         text = self.decide()["text"]
@@ -42,11 +49,7 @@ class GivenAnOpenedRequestByTheReviewAgent(unittest.TestCase):
 
 class GivenAPullRequestComment(unittest.TestCase):
     def decide(self, body, **env):
-        event = json.loads((COMMENT_CASE / "input.json").read_text(encoding="utf-8"))["event"]
-        event["comment"]["body"] = body
-        result = run_decide(event, "issue_comment", **env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return json.loads(result.outputs["decision"])
+        return decide(self, COMMENT_CASE, "issue_comment", edit=lambda event: event["comment"].update(body=body), **env)
 
     def test_the_configured_comment_command_asks_for_a_membership_lookup(self):
         decision = self.decide("@project-helper inspect Focus on retries", COMMENT_COMMAND="@project-helper inspect")
@@ -134,16 +137,14 @@ class TheReadmeTriggerEventsTest(unittest.TestCase):
 
 class GivenADraftOpened(unittest.TestCase):
     def decide(self, **env):
-        event = json.loads((DRAFT_CASE / "input.json").read_text(encoding="utf-8"))["event"]
-        result = run_decide(event, "pull_request", **env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return json.loads(result.outputs["decision"])
+        return decide(self, DRAFT_CASE, "pull_request", **env)
 
     def test_with_review_drafts_it_asks_for_a_membership_lookup(self):
         self.assertEqual(self.decide(REVIEW_DRAFTS="true"), {"decision": "lookup", "requester": "octocat"})
 
     def test_without_review_drafts_it_skips_as_a_draft(self):
-        for env in ({}, {"REVIEW_DRAFTS": ""}, {"REVIEW_DRAFTS": "false"}):
+        # The default a real run passes, and no value at all.
+        for env in ({}, {"REVIEW_DRAFTS": None}):
             with self.subTest(env=env):
                 self.assertEqual(self.decide(**env), {"decision": "skip", "reason": "draft"})
 
