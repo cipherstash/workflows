@@ -105,22 +105,21 @@ def accepted_trigger_events:
 def accepts($accepted; $name): $accepted == null or any($accepted[]; . == $name);
 
 # Opened and Marked ready: a pull request opened or reopened (Opened, kind "opened"), or a draft marked ready for review
-# (Marked ready, kind "marked-ready"). Both follow the same rules, except for drafts: Marked ready always skips a draft,
-# and Opened skips one unless review_drafts is true. The requester is the author. A pull request the review agent
+# (Marked ready, kind "marked-ready"). Both follow the same rules. A draft is skipped unless $review_draft is true, which
+# the caller sets only for Opened when review_drafts is true. The requester is the author. A pull request the review agent
 # opened is reviewed without a lookup: the agent opens most pull requests, and they need review too.
 # A pull request opened with the review agent already in its Reviewers box also sends a review request for the agent,
 # which the requested reviewer path handles (drafts included), so when the caller accepts Requested reviewer, Opened
 # skips the opening rather than review it twice. When the caller leaves Requested reviewer out of trigger_events, that
 # request skips as trigger-event-off, so Opened reviews the opening instead, and the pull request still gets a review.
 # Only on opening: marking ready or reopening sends no new review request, so those still fire.
-def opened_or_marked_ready($kind; $accepted):
+def opened_or_marked_ready($kind; $accepted; $review_draft):
   . as $input
   | .event.pull_request as $pr
   | request($kind; $pr.user.login; $pr.number; $pr.html_url) as $fire
   # A payload with no author is not one this decision can act on: there is no one to look up or credit.
   | if $pr.user == null then skip("not-a-review-request")
-    # A draft is skipped, except one opened or reopened when the caller chose to review drafts on opening.
-    elif $pr.draft == true and ($kind != "opened" or .review_drafts != true) then skip("draft")
+    elif $pr.draft == true and ($review_draft | not) then skip("draft")
     elif $pr.user.type == "Bot" then skip("bot")
     elif fork($pr) then skip("fork")
     elif .event.action == "opened" and any($pr.requested_reviewers[]?.login; . as $l | $input | is_review_agent($l))
@@ -291,7 +290,7 @@ then skip("trigger-events-invalid")
 elif $trigger_event != null and (accepts($accepted; $trigger_event) | not)
 then skip("trigger-event-off")
 elif $trigger_event == "opened" or $trigger_event == "marked-ready"
-then opened_or_marked_ready($trigger_event; $accepted)
+then opened_or_marked_ready($trigger_event; $accepted; $trigger_event == "opened" and .review_drafts == true)
 elif $trigger_event == "push"
 then push
 elif $trigger_event == "requested-reviewer"

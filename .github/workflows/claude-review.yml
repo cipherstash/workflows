@@ -19,10 +19,9 @@
 #
 # Trigger events, and the kind each review request names, as with team authorization; with owner authorization, the
 # repository's owner takes the place of a team member, and no membership lookup is made:
-#   Opened (kind opened): a non-draft pull request opened or reopened, or a draft too when the `review-drafts` input is
-#     true. Marked ready (kind marked-ready): a draft marked ready for review. Both follow the same rules: drafts
-#     (for Opened, only when `review-drafts` is false), bots' pull requests, forks and deleted forks are skipped, and so
-#     is a pull request whose author is not a team member. A pull request opened by the review agent is reviewed
+#   Opened (kind opened): a pull request opened or reopened. Marked ready (kind marked-ready): a draft marked ready for
+#     review. Both follow the same rules: drafts (for Opened, only when the `review-drafts` input is false), bots' pull
+#     requests, forks and deleted forks are skipped, and so is a pull request whose author is not a team member. A pull request opened by the review agent is reviewed
 #     without a membership lookup.
 #   Comment command: a team member's new pull request comment whose first line starts with the `comment-command` input,
 #     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is
