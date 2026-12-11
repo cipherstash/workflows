@@ -4,6 +4,7 @@ Only the Release PR changes the version. Each test builds a throwaway Git reposi
 request branch, runs the command in it, and checks its exit status and what it prints.
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -15,6 +16,8 @@ from harness import ROOT
 
 COMMAND = ROOT / ".github" / "scripts" / "check_release_version.py"
 VERSION_FILE = "version.txt"
+MANIFEST_FILE = ".release-please-manifest.json"
+CONFIG_FILE = "release-please-config.json"
 RELEASE_BRANCH = "release-please--branches--main"
 # An isolated git: no global or system configuration, so no signing, hooks or default branch from the machine, and no
 # GIT_* variable from the caller, which could point every command at the caller's repository instead.
@@ -51,6 +54,23 @@ class Repository:
 
     def set_version(self, version):
         self.write(VERSION_FILE, f"{version}\n")
+
+    def set_manifest(self, version):
+        self.write(MANIFEST_FILE, json.dumps({".": version}) + "\n")
+
+    def set_release_as(self, version):
+        package = {"changelog-path": "CHANGELOG.md"}
+        if version is not None:
+            package["release-as"] = version
+        self.write(CONFIG_FILE, json.dumps({"release-type": "simple", "packages": {".": package}}) + "\n")
+
+    def on_main(self, message, change):
+        """Commit a change to main, as a merged pull request would, and merge it into the branch `pr`."""
+        self.git("checkout", "-q", "main")
+        change()
+        self.commit(message)
+        self.git("checkout", "-q", "pr")
+        self.git("merge", "-q", "--no-edit", "main")
 
     def commit(self, message):
         self.git("add", "-A")
@@ -158,6 +178,69 @@ class GivenMainHasAVersion(VersionCheckTest):
     def test_stops_on_a_git_error_when_the_base_does_not_exist(self):
         self.repo.git("branch", "-D", "main")
         self.assertStops(self.repo.check(), "Release version: git ")
+
+
+class GivenMainHasAManifest(VersionCheckTest):
+    # release-please reads the current version from the manifest, not from version.txt.
+    def setUp(self):
+        super().setUp()
+        self.repo.on_main("chore: add the manifest", lambda: self.repo.set_manifest("1.0.0"))
+
+    def test_fails_a_changed_manifest(self):
+        self.repo.set_manifest("5.0.0")
+        self.repo.commit("chore: raise the version")
+        self.assertFails(self.repo.check(), MANIFEST_FILE, "5.0.0", "1.0.0", "Only the Release PR changes the version")
+
+    def test_passes_a_changed_manifest_on_a_release_please_branch(self):
+        self.repo.set_manifest("2.0.0")
+        self.repo.set_version("2.0.0")
+        self.repo.commit("chore(main): release 2.0.0")
+        self.assertPasses(self.repo.check(head=RELEASE_BRANCH))
+
+
+class GivenTheConfigSetsAReleaseAs(VersionCheckTest):
+    # release-please uses release-as whenever it is set, so once the release it names has shipped, any releasable commit
+    # would open a Release PR for the same version again. The pin PR removes release-as.
+    def setUp(self):
+        super().setUp()
+
+        def set_up():
+            self.repo.set_manifest("1.0.0")
+            self.repo.set_release_as("2.0.0")
+
+        self.repo.on_main("chore: release 2.0.0 next", set_up)
+
+    def ship(self, version):
+        def release():
+            self.repo.set_manifest(version)
+            self.repo.set_version(version)
+
+        self.repo.on_main(f"chore(main): release {version}", release)
+
+    def test_passes_a_change_before_the_release_ships(self):
+        self.repo.write("README.md", "# Workflows\n\nMore.\n")
+        self.repo.commit("fix: mend a thing")
+        self.assertPasses(self.repo.check())
+
+    def test_fails_a_change_after_the_release_ships_until_the_pin_pr_merges(self):
+        for shipped in ("2.0.0", "2.0.1", "10.0.0"):
+            with self.subTest(shipped=shipped):
+                self.ship(shipped)
+                self.repo.write("README.md", f"# Workflows\n\n{shipped}\n")
+                self.repo.commit("fix: mend a thing")
+                self.assertFails(self.repo.check(), "release-as", "pin PR")
+
+    def test_passes_the_pin_pr_that_removes_it(self):
+        self.ship("2.0.0")
+        self.repo.set_release_as(None)
+        self.repo.commit("chore(release): pin v2.0.0")
+        self.assertPasses(self.repo.check())
+
+    def test_passes_the_release_pr(self):
+        self.repo.set_manifest("2.0.0")
+        self.repo.set_version("2.0.0")
+        self.repo.commit("chore(main): release 2.0.0")
+        self.assertPasses(self.repo.check(head=RELEASE_BRANCH))
 
 
 class GivenMainHasNoVersionFileYet(VersionCheckTest):
