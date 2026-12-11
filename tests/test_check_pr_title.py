@@ -5,7 +5,9 @@ request titles. Each test runs the command with the title in the TITLE environme
 and what it prints.
 """
 
+import json
 import os
+import runpy
 import subprocess
 import sys
 import unittest
@@ -13,7 +15,14 @@ import unittest
 from harness import ROOT
 
 COMMAND = ROOT / ".github" / "scripts" / "check_pr_title.py"
-TYPES = ("feat", "fix", "docs", "revert", "perf", "refactor", "chore", "test", "ci", "build", "style")
+# The types release-please knows, from its changelog sections. The title check must allow exactly these.
+CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+TYPES = tuple(section["type"] for section in CONFIG["changelog-sections"])
+
+
+def script_types():
+    """The TYPES the title check allows, read from the script itself without running its main."""
+    return runpy.run_path(str(COMMAND))["TYPES"]
 
 
 def check(title):
@@ -24,6 +33,11 @@ def check(title):
 
 
 class TitleCheckTest(unittest.TestCase):
+    def test_allows_exactly_the_types_in_the_release_please_config(self):
+        # A type the check allows but release-please does not know would reach main and be left out of the
+        # changelog; a type release-please knows but the check refuses could never be used.
+        self.assertEqual(script_types(), TYPES)
+
     def assertAccepts(self, title):
         result = check(title)
         self.assertEqual(result.returncode, 0, f"{title!r}: {result.stdout}{result.stderr}")
