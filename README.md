@@ -558,6 +558,13 @@ Mark it with `!` before the colon, such as `feat(decide)!: rename the ready kind
 Add a footer to the pull request body that starts `BREAKING CHANGE:` and says what callers must change.
 The squash commit message is the pull request body, so the footer goes into the release notes.
 
+release-please reads the whole body, not only the title, and the title check does not see the body.
+So take care with these lines in a pull request body, even inside a code block:
+
+- a line that starts `BREAKING CHANGE:` raises the major version;
+- a paragraph that starts `<type>:`, such as `feat: add an input`, counts as another change, and can raise the version;
+- a line that starts `Release-As:` sets the version of the next release.
+
 GitHub's Revert button gives a pull request a title such as `Revert "feat: add an input"`. The check fails that title.
 Retitle it `revert: <description>`, such as `revert: add an input`.
 
@@ -593,12 +600,17 @@ Both files get the same change, so they stay the same byte for byte.
 The release GitHub App makes the commit through GitHub's API, so GitHub signs it.
 The pin PR makes no release.
 If the pin job fails, re-run it. A re-run moves `release/pin-v<version>` back to the release's commit and commits again, and opens the pin PR only if it is not open already. So add your own edits to the pin PR only once the job has passed.
+If the pin PR has merged already, a re-run changes nothing.
 
 Before you merge it, add by hand any edits that the release makes necessary, for example:
 
 - remove a part of the callers' `if:` condition that the release makes redundant, and its comment, in both files;
 - update README text that names the pinned release;
 - remove `release-as` from `release-please-config.json`, in the pin PR for v2.0.0. `tests/test_release_workflow.py` fails until you do.
+
+Merge the pin PR for v2.0.0 before any other pull request.
+Until it removes `release-as`, the next Release PR would make v2.0.0 again.
+Until it merges, the `release-version` check fails every other pull request into `main`, except the Release PR.
 
 Callers in other repositories get a Dependabot pull request for the new tag.
 
