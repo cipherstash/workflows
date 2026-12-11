@@ -1,18 +1,22 @@
 # Checks every pull request to this repository, and every push to main: lints and audits the workflows and the example
 # callers, checks the workflow lockfile, lints and type-checks the Python, runs the request decision's saved cases, and
-# runs the unit tests of the reusable workflow's Python steps on Python 3.10, 3.12 and 3.14.
+# runs the unit tests of the reusable workflow's Python steps on Python 3.10, 3.12 and 3.14. On pull requests only, it
+# also checks the title and that the version is unchanged, for release-please (ADR 0004).
 name: Checks
 
 on:
+  # edited runs the checks again when a pull request's title or base changes, so a fixed title clears the title check,
+  # and a stacked pull request retargeted to main gets the version check.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the checks still running for the older one. Pushes to main are never cancelled,
-# so every commit on main keeps its own result.
+# A newer push to a pull request, or an edit of it, cancels the checks still running for the older run, and the new run
+# checks everything again. Pushes to main are never cancelled, so every commit on main keeps its own result.
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -175,3 +179,44 @@ jobs:
       - name: Run the unit tests
         if: ${{ !cancelled() }}
         run: python3 -m unittest discover --start-directory tests --verbose
+
+  # Fails a pull request whose title is not a Conventional Commits header. Pull requests merge by squash, with the
+  # title as the commit title, and release-please works out the version and the changelog from those titles (ADR 0004).
+  # The logic is in .github/scripts/check_pr_title.py, which tests/test_check_pr_title.py tests. The title goes in the
+  # environment rather than into the script text, so that it is never read as shell.
+  pull-request-title:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: .github/scripts/check_pr_title.py
+
+  # Fails a pull request into main that changes the version in version.txt, unless it is release-please's Release PR,
+  # whose branch starts with release-please-- (ADR 0004). The logic is in .github/scripts/check_release_version.py,
+  # which tests/test_check_release_version.py tests. It passes without checking for a base other than main.
+  release-version:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Full history, which also fetches every branch as origin/<branch>, so the check can compare with the point where
+      # the pull request branched from origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the version
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: .github/scripts/check_release_version.py "$BASE" "$HEAD_BRANCH"

@@ -12,6 +12,7 @@ import unittest
 from harness import ROOT, _yq
 
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
+CHECKS = ROOT / ".github" / "workflows" / "checks.yml"
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 VERSION_FILE = ROOT / "version.txt"
@@ -71,19 +72,19 @@ def value(query, workflow=RELEASE):
     return _yq(query, workflow).strip()
 
 
-def step_using(job, action):
+def step_using(job, action, workflow=RELEASE):
     """The yq path of the one step in the job that uses the action, at any version."""
     query = f'.jobs.{job}.steps[] | select((.uses // "") | test("^{action}@"))'
-    found = lines(f"[{query}] | length")
+    found = lines(f"[{query}] | length", workflow)
     if found != ["1"]:
         raise AssertionError(f"want one step in {job} that uses {action}, found {found}")
     return query
 
 
-def step_running(job, command):
+def step_running(job, command, workflow=RELEASE):
     """The yq path of the one step in the job whose run script holds the command."""
     query = f'.jobs.{job}.steps[] | select((.run // "") | contains("{command}"))'
-    found = lines(f"[{query}] | length")
+    found = lines(f"[{query}] | length", workflow)
     if found != ["1"]:
         raise AssertionError(f"want one step in {job} that runs {command}, found {found}")
     return query
@@ -166,6 +167,41 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("git push", script)
         self.assertNotIn("${{", script)
         self.assertEqual(value(f"{opener} | .env.GH_TOKEN"), "${{ steps.app-token.outputs.token }}")
+
+
+class ChecksWorkflowTest(unittest.TestCase):
+    """The title check and the version check, as jobs of the checks workflow, so each can be a required check."""
+
+    def test_runs_again_when_a_pull_request_is_edited(self):
+        # GitHub sends edited when a title or base changes. Without it, a fixed title keeps its failure, and a stacked
+        # pull request retargeted to main is never given the version check.
+        self.assertEqual(lines(".on.pull_request.types[]", CHECKS), ["opened", "synchronize", "reopened", "edited"])
+
+    def test_both_checks_run_only_on_pull_requests(self):
+        # A push to main has no title and no base branch.
+        for job in ("pull-request-title", "release-version"):
+            with self.subTest(job=job):
+                self.assertEqual(value(f'.jobs."{job}".if', CHECKS), "${{ github.event_name == 'pull_request' }}")
+
+    def test_passes_the_title_through_the_environment(self):
+        # Through env, not an expression in the script, so a title is never run as shell.
+        step = step_running('"pull-request-title"', ".github/scripts/check_pr_title.py", CHECKS)
+        self.assertEqual(value(f"{step} | .env.TITLE", CHECKS), "${{ github.event.pull_request.title }}")
+        self.assertEqual(value(f"{step} | .run", CHECKS), ".github/scripts/check_pr_title.py")
+
+    def test_passes_the_base_and_head_branches_through_the_environment(self):
+        step = step_running('"release-version"', ".github/scripts/check_release_version.py", CHECKS)
+        self.assertEqual(value(f"{step} | .env.BASE", CHECKS), "${{ github.base_ref }}")
+        self.assertEqual(value(f"{step} | .env.HEAD_BRANCH", CHECKS), "${{ github.head_ref }}")
+        self.assertEqual(
+            value(f"{step} | .run", CHECKS), '.github/scripts/check_release_version.py "$BASE" "$HEAD_BRANCH"'
+        )
+
+    def test_the_version_check_has_the_history_it_compares(self):
+        # A full checkout fetches every branch as origin/<branch>, so the command finds origin/main and the merge base.
+        checkout = step_using('"release-version"', "actions/checkout", CHECKS)
+        self.assertEqual(value(f'{checkout} | .with."fetch-depth"', CHECKS), "0")
+        self.assertEqual(value(f'{checkout} | .with."persist-credentials"', CHECKS), "false")
 
 
 if __name__ == "__main__":
