@@ -1,0 +1,123 @@
+# Makes releases of the shared workflows with release-please (ADR 0004), as cipherstash/skills does. On each push to
+# main, release-please opens or updates the Release PR, which collects the changes merged since the last release,
+# raises the version in version.txt, and adds the changes to CHANGELOG.md. Merging the Release PR tags v<version> and
+# publishes a GitHub Release. release-please-config.json and .release-please-manifest.json configure it.
+#
+# After a release, the pin job opens the pin PR, which moves examples/claude-review.yml and this repository's own
+# caller, .github/workflows/code-review.yml, to the release's commit. The pin must name the commit that merging the
+# Release PR made, so it cannot be part of the Release PR.
+#
+# Both jobs act with a token from the release GitHub App, not GITHUB_TOKEN, because a pull request opened with
+# GITHUB_TOKEN starts no workflows, so the Release PR and the pin PR would never run the required checks. The App also
+# creates the v<version> tags, which the release-tags ruleset lets it do as a bypass actor.
+#
+# Needs, as repository settings:
+#   variable RELEASE_APP_CLIENT_ID   the release GitHub App's client ID
+#   secret RELEASE_APP_PRIVATE_KEY   the release GitHub App's private key
+#
+# tests/test_release_workflow.py checks this file.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# One release at a time, and a push to main never cancels one that is running, so a release is never left half made.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release-created: ${{ steps.release.outputs.release_created }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The repository root is release-please's only package, so its outputs have no path prefix.
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # Opens the pin PR, titled `chore(release): pin v<version>`, which makes no release. Its commit is made through
+  # GitHub's API as the release App, not by `git commit` here, so GitHub signs it and it passes main's signed-commit rule.
+  pin:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release-created == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The pin PR changes a file in .github/workflows, which a GitHub App can do only with workflows: write.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+      # The logic is in .github/scripts/pin_release.py, which tests/test_pin_release.py tests. It stops, changing
+      # nothing, if the version or the SHA is malformed, or if a caller does not have exactly one line to pin.
+      - name: Pin both callers
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+          SHA: ${{ needs.release-please.outputs.sha }}
+        run: .github/scripts/pin_release.py "$VERSION" "$SHA"
+      # Makes a branch at the release's commit, commits both callers to it with GraphQL's createCommitOnBranch, and
+      # opens the pull request. expectedHeadOid makes the commit fail if the branch moved after it was made.
+      - name: Open the pin PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.release-please.outputs.version }}
+          SHA: ${{ needs.release-please.outputs.sha }}
+        run: |
+          set -euo pipefail
+          branch="release/pin-v$VERSION"
+          title="chore(release): pin v$VERSION"
+          gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$SHA" > /dev/null
+          jq --null-input \
+            --arg repository "$REPOSITORY" --arg branch "$branch" --arg head "$SHA" --arg title "$title" \
+            --arg example "$(base64 --wrap=0 examples/claude-review.yml)" \
+            --arg own "$(base64 --wrap=0 .github/workflows/code-review.yml)" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repository, branchName: $branch},
+                message: {headline: $title},
+                expectedHeadOid: $head,
+                fileChanges: {additions: [
+                  {path: "examples/claude-review.yml", contents: $example},
+                  {path: ".github/workflows/code-review.yml", contents: $own}
+                ]}
+              }}
+            }' > "$RUNNER_TEMP/pin-commit.json"
+          gh api graphql --input "$RUNNER_TEMP/pin-commit.json" > /dev/null
+          cat > "$RUNNER_TEMP/pin-body.md" <<EOF
+          Moves \`examples/claude-review.yml\` and \`.github/workflows/code-review.yml\` to v$VERSION, commit $SHA.
+          The release workflow opened this pull request after the release.
+
+          Before merging, add any edits that the release needs, such as removing a caller \`if:\` condition that the
+          release makes redundant, or updating README text that names the pinned release. See "Releases" in the README.
+          EOF
+          gh pr create --repo "$REPOSITORY" --base main --head "$branch" --title "$title" \
+            --body-file "$RUNNER_TEMP/pin-body.md"

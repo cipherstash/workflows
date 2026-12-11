@@ -9,8 +9,9 @@ import json
 import subprocess
 import unittest
 
-from harness import ROOT
+from harness import ROOT, _yq
 
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 VERSION_FILE = ROOT / "version.txt"
@@ -48,7 +49,8 @@ class ReleasePleaseConfigTest(unittest.TestCase):
         self.assertNotIn("bump-minor-pre-major", self.package)
 
     def test_the_first_release_is_2_0_0(self):
-        # The `kind` output change merged without a `!`. The pin PR after v2.0.0 removes this (#96).
+        # The `kind` output change merged without a `!`. Remove release-as, and this test, in the pin PR after v2.0.0
+        # (#96), so later releases follow the titles again.
         self.assertEqual(self.package.get("release-as"), "2.0.0")
 
     def test_shows_features_fixes_docs_and_reverts_and_hides_the_other_types(self):
@@ -59,6 +61,111 @@ class ReleasePleaseConfigTest(unittest.TestCase):
         )
         hidden = {kind for kind, entry in sections.items() if entry.get("hidden") is True}
         self.assertEqual(hidden, {"perf", "refactor", "chore", "test", "ci", "build", "style"})
+
+
+def lines(query, workflow=RELEASE):
+    return _yq(query, workflow).splitlines()
+
+
+def value(query, workflow=RELEASE):
+    return _yq(query, workflow).strip()
+
+
+def step_using(job, action):
+    """The yq path of the one step in the job that uses the action, at any version."""
+    query = f'.jobs.{job}.steps[] | select((.uses // "") | test("^{action}@"))'
+    found = lines(f"[{query}] | length")
+    if found != ["1"]:
+        raise AssertionError(f"want one step in {job} that uses {action}, found {found}")
+    return query
+
+
+def step_running(job, command):
+    """The yq path of the one step in the job whose run script holds the command."""
+    query = f'.jobs.{job}.steps[] | select((.run // "") | contains("{command}"))'
+    found = lines(f"[{query}] | length")
+    if found != ["1"]:
+        raise AssertionError(f"want one step in {job} that runs {command}, found {found}")
+    return query
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def test_runs_only_on_push_to_main(self):
+        self.assertEqual(lines(".on | keys | .[]"), ["push"])
+        self.assertEqual(lines(".on.push | keys | .[]"), ["branches"])
+        self.assertEqual(lines(".on.push.branches[]"), ["main"])
+
+    def test_gives_github_token_no_permissions(self):
+        # Both jobs act with the release App's token. A pull request opened with GITHUB_TOKEN starts no workflows, so
+        # the Release PR and the pin PR would never run the required checks.
+        self.assertEqual(value('has("permissions")'), "true")
+        self.assertEqual(value(".permissions | length"), "0")
+        self.assertEqual(lines('.jobs[] | has("permissions")'), ["false", "false"])
+
+    def test_never_cancels_a_running_release(self):
+        self.assertEqual(value(".concurrency.group"), "release")
+        self.assertEqual(value('.concurrency."cancel-in-progress"'), "false")
+
+    def test_pins_every_action_by_full_commit(self):
+        uses = lines(".jobs[].steps[].uses | select(. != null)")
+        self.assertTrue(uses)
+        for action in uses:
+            with self.subTest(action=action):
+                self.assertRegex(action, r"^[^@\s]+@[0-9a-f]{40}$")
+
+    def test_both_jobs_get_their_token_from_the_release_app(self):
+        for job in ("release-please", "pin"):
+            with self.subTest(job=job):
+                token = step_using(job, "actions/create-github-app-token")
+                self.assertEqual(value(f"{token} | .id"), "app-token")
+                self.assertEqual(value(f'{token} | .with."client-id"'), "${{ vars.RELEASE_APP_CLIENT_ID }}")
+                self.assertEqual(value(f'{token} | .with."private-key"'), "${{ secrets.RELEASE_APP_PRIVATE_KEY }}")
+                self.assertEqual(value(f'{token} | .with."permission-contents"'), "write")
+                self.assertEqual(value(f'{token} | .with."permission-pull-requests"'), "write")
+
+    def test_only_the_pin_jobs_token_can_change_workflow_files(self):
+        # The pin PR changes .github/workflows/code-review.yml, which a GitHub App can do only with workflows: write.
+        token = step_using("pin", "actions/create-github-app-token")
+        self.assertEqual(value(f'{token} | .with."permission-workflows"'), "write")
+        token = step_using("release-please", "actions/create-github-app-token")
+        self.assertEqual(value(f'{token} | .with."permission-workflows"'), "null")
+
+    def test_runs_release_please_with_the_apps_token_and_the_config_files(self):
+        release = step_using("release-please", "googleapis/release-please-action")
+        self.assertEqual(value(f"{release} | .id"), "release")
+        self.assertEqual(value(f"{release} | .with.token"), "${{ steps.app-token.outputs.token }}")
+        self.assertEqual(value(f'{release} | .with."config-file"'), "release-please-config.json")
+        self.assertEqual(value(f'{release} | .with."manifest-file"'), ".release-please-manifest.json")
+
+    def test_the_pin_job_runs_only_when_a_release_was_created(self):
+        self.assertEqual(value(".jobs.pin.needs"), "release-please")
+        self.assertEqual(
+            value('.jobs."release-please".outputs."release-created"'), "${{ steps.release.outputs.release_created }}"
+        )
+        self.assertEqual(value(".jobs.pin.if"), "${{ needs.release-please.outputs.release-created == 'true' }}")
+
+    def test_passes_the_releases_version_and_commit_to_the_pin_update(self):
+        self.assertEqual(value('.jobs."release-please".outputs.version'), "${{ steps.release.outputs.version }}")
+        self.assertEqual(value('.jobs."release-please".outputs.sha'), "${{ steps.release.outputs.sha }}")
+        pin = step_running("pin", ".github/scripts/pin_release.py")
+        self.assertEqual(value(f"{pin} | .env.VERSION"), "${{ needs.release-please.outputs.version }}")
+        self.assertEqual(value(f"{pin} | .env.SHA"), "${{ needs.release-please.outputs.sha }}")
+        self.assertEqual(value(f"{pin} | .run"), '.github/scripts/pin_release.py "$VERSION" "$SHA"')
+
+    def test_checks_out_the_releases_commit_without_keeping_the_token(self):
+        checkout = step_using("pin", "actions/checkout")
+        self.assertEqual(value(f"{checkout} | .with.ref"), "${{ needs.release-please.outputs.sha }}")
+        self.assertEqual(value(f'{checkout} | .with."persist-credentials"'), "false")
+
+    def test_opens_the_pin_pr_with_a_commit_made_through_the_api(self):
+        # GitHub signs a commit the App makes through the API, so the pin PR passes main's signed-commit rule.
+        opener = step_running("pin", "createCommitOnBranch")
+        script = value(f"{opener} | .run")
+        self.assertIn("chore(release): pin v$VERSION", script)
+        self.assertNotIn("git commit", script)
+        self.assertNotIn("git push", script)
+        self.assertNotIn("${{", script)
+        self.assertEqual(value(f"{opener} | .env.GH_TOKEN"), "${{ steps.app-token.outputs.token }}")
 
 
 if __name__ == "__main__":
