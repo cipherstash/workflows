@@ -51,6 +51,7 @@ module = [
     "test_fire",
     "test_helpers",
     "test_lookup",
+    "test_pin_release",
     "test_react",
     "test_python_steps",
     "test_report",
