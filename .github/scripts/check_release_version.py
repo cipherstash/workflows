@@ -17,6 +17,7 @@ tests/test_check_release_version.py tests it.
 
 import subprocess
 import sys
+from typing import NamedTuple
 
 CHECKED_BASE = "main"
 RELEASE_BRANCH_PREFIX = "release-please--"
@@ -27,21 +28,32 @@ class CheckError(Exception):
     """A problem that stops the check before it can decide, such as a git error or a missing version file."""
 
 
+class Outcome(NamedTuple):
+    """Whether the check passed, and the line that says why."""
+
+    passed: bool
+    message: str
+
+
+def run_git(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run git with the arguments, found on the PATH as on the runner, and return what it did without raising."""
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
+
+
 def git(*args: str) -> str:
-    result = subprocess.run(["git", *args], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    """Return git's output, or raise CheckError when it fails."""
+    result = run_git(*args)
     if result.returncode != 0:
         raise CheckError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
 
 
 def exists(ref: str, path: str) -> bool:
-    found = subprocess.run(["git", "cat-file", "-e", f"{ref}:{path}"], capture_output=True, check=False)  # noqa: S603, S607
-    return found.returncode == 0
+    return run_git("cat-file", "-e", f"{ref}:{path}").returncode == 0
 
 
 def base_ref(base: str) -> str:
-    remote = f"refs/remotes/origin/{base}"
-    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", remote], capture_output=True, check=False)  # noqa: S603, S607
+    found = run_git("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{base}")
     return f"origin/{base}" if found.returncode == 0 else base
 
 
@@ -50,27 +62,24 @@ def version_at(ref: str) -> str:
     return git("show", f"{ref}:{VERSION_FILE}").strip()
 
 
-def check(base: str, head: str) -> list[str]:
-    """Return the problems that fail the check, or an empty list when it passes."""
+def check(base: str, head: str) -> Outcome:
+    """Decide whether the pull request from head into base passes."""
     if base != CHECKED_BASE:
-        print(f"Release version: not checked, because the base is {base}, not {CHECKED_BASE}.")
-        return []
+        return Outcome(True, f"Release version: not checked, because the base is {base}, not {CHECKED_BASE}.")
     if head.startswith(RELEASE_BRANCH_PREFIX):
-        print(f"Release version: not checked, because {head} is release-please's Release PR branch.")
-        return []
+        return Outcome(True, f"Release version: not checked, because {head} is release-please's Release PR branch.")
     start = git("merge-base", base_ref(base), "HEAD").strip()
     if not exists(start, VERSION_FILE):
-        print(f"Release version: not checked, because {CHECKED_BASE} has no {VERSION_FILE} yet.")
-        return []
+        return Outcome(True, f"Release version: not checked, because {CHECKED_BASE} has no {VERSION_FILE} yet.")
     before = version_at(start)
     after = version_at("HEAD")
     if after == before:
-        print(f"Release version: unchanged from {CHECKED_BASE}'s {before}.")
-        return []
-    return [
+        return Outcome(True, f"Release version: unchanged from {CHECKED_BASE}'s {before}.")
+    return Outcome(
+        False,
         "Only the Release PR changes the version, and release-please opens it. Put the version back to "
-        f"{CHECKED_BASE}'s: {VERSION_FILE} is at {after}, not {CHECKED_BASE}'s {before}."
-    ]
+        f"{CHECKED_BASE}'s: {VERSION_FILE} is at {after}, not {CHECKED_BASE}'s {before}.",
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -78,13 +87,12 @@ def main(argv: list[str]) -> int:
         print("usage: check_release_version.py <base branch> <head branch>", file=sys.stderr)
         return 2
     try:
-        problems = check(argv[0], argv[1])
+        outcome = check(argv[0], argv[1])
     except CheckError as error:
         print(f"Release version: {error}", file=sys.stderr)
         return 2
-    for problem in problems:
-        print(problem)
-    return 1 if problems else 0
+    print(outcome.message)
+    return 0 if outcome.passed else 1
 
 
 if __name__ == "__main__":
