@@ -9,7 +9,7 @@ import json
 import subprocess
 import unittest
 
-from harness import ROOT, _yq
+from harness import ROOT, _yq, readme_after
 
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CHECKS = ROOT / ".github" / "workflows" / "checks.yml"
@@ -202,6 +202,42 @@ class ChecksWorkflowTest(unittest.TestCase):
         checkout = step_using('"release-version"', "actions/checkout", CHECKS)
         self.assertEqual(value(f'{checkout} | .with."fetch-depth"', CHECKS), "0")
         self.assertEqual(value(f'{checkout} | .with."persist-credentials"', CHECKS), "false")
+
+
+def readme_section(heading):
+    """The README's text under the heading, such as "## Releases", up to the next heading of the same level."""
+    after = readme_after(heading)
+    if after is None:
+        raise AssertionError(f"the README has no {heading!r} heading")
+    level = heading.split(" ", 1)[0]
+    return after.split(f"\n{level} ", 1)[0]
+
+
+class ReleaseDocsTest(unittest.TestCase):
+    def test_an_adr_records_the_decision_and_its_source(self):
+        text = (ROOT / "docs" / "adr" / "0004-make-releases-with-release-please.md").read_text(encoding="utf-8")
+        for needed in ("ADR 0022", "RELEASE_APP_CLIENT_ID", "RELEASE_APP_PRIVATE_KEY", "release-tags", "squash"):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, text)
+
+    def test_the_readme_says_how_releases_work(self):
+        releases = readme_section("## Releases")
+        for needed in (
+            "Release PR",
+            "`feat`",
+            "`style`",
+            "BREAKING CHANGE:",
+            "release-please--",
+            "TITLE=",
+            ".github/scripts/check_release_version.py main",
+            "chore(release): pin v<version>",
+            "by hand",
+        ):
+            with self.subTest(needed=needed):
+                self.assertIn(needed, releases)
+
+    def test_moving_the_pin_points_to_the_releases_section(self):
+        self.assertIn("(#releases)", readme_section("## Reviews of this repository's pull requests"))
 
 
 if __name__ == "__main__":
