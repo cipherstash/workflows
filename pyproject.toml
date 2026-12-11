@@ -21,9 +21,10 @@ select = ["E", "W", "F", "I", "B", "BLE", "UP", "RUF", "SIM", "C4", "PIE", "S", 
 [tool.mypy]
 # Checks every Python file in the repository (steps/, tests/ and any other) as written for Python 3.10, whichever
 # Python runs mypy. No directory is a package, so each file is a top-level module named after it, as when python3
-# runs it with its own directory first on the path.
+# runs it with its own directory first on the path. mypy skips a directory whose name starts with a dot, so the scripts
+# in .github/scripts/ are named on their own.
 python_version = "3.10"
-files = ["."]
+files = [".", ".github/scripts"]
 # Checks the body of every function, typed or not.
 check_untyped_defs = true
 warn_unused_ignores = true
@@ -42,6 +43,7 @@ module = [
     "harness",
     "test_authorization",
     "test_check_lock",
+    "test_check_pr_title",
     "test_decide",
     "test_decision_file",
     "test_example",
