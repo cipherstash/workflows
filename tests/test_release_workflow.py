@@ -7,8 +7,12 @@ test.
 """
 
 import json
+import os
+import pathlib
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 from harness import EXAMPLE, ROOT, _yq, readme_after
@@ -177,10 +181,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(value(f"{pin} | .env.SHA"), "${{ needs.release-please.outputs.sha }}")
         self.assertEqual(value(f"{pin} | .run"), '.github/scripts/pin_release.py "$VERSION" "$SHA"')
 
-    def test_checks_out_the_releases_commit_without_keeping_the_token(self):
+    def test_checks_out_the_releases_commit_without_the_apps_token(self):
+        # The checkout only reads the release's commit of this public repository, so it needs no token of its own.
         checkout = step_using("pin", "actions/checkout")
         self.assertEqual(value(f"{checkout} | .with.ref"), "${{ needs.release-please.outputs.sha }}")
         self.assertEqual(value(f'{checkout} | .with."persist-credentials"'), "false")
+        self.assertEqual(value(f'{checkout} | .with | has("token")'), "false")
 
     def test_opens_the_pin_pr_with_a_commit_made_through_the_api(self):
         # GitHub signs a commit the App makes through the API, so the pin PR passes main's signed-commit rule.
@@ -191,6 +197,103 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("git push", script)
         self.assertNotIn("${{", script)
         self.assertEqual(value(f"{opener} | .env.GH_TOKEN"), "${{ steps.app-token.outputs.token }}")
+
+
+# A stand-in for `gh`, which logs each call to GH_LOG, one per line, and answers as the GitHub API would. FAKE_BRANCH
+# says whether the pin branch is there already, from an earlier attempt, and FAKE_OPEN_PR is the number of the pin PR
+# already open from it, if any. The GraphQL request is kept as RUNNER_TEMP/sent.json.
+FAKE_GH = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$1 $2 $3" in
+  "api repos/$REPOSITORY/git/ref/heads/"*) [ -n "$FAKE_BRANCH" ] || { echo "HTTP 404: Not Found" >&2; exit 1; } ;;
+  "api --method POST") [ -z "$FAKE_BRANCH" ] || { echo "HTTP 422: Reference already exists" >&2; exit 1; } ;;
+  "api --method PATCH") ;;
+  "api graphql --input") cp "$4" "$RUNNER_TEMP/sent.json" ;;
+  "pr list "*) echo "$FAKE_OPEN_PR" ;;
+  "pr create "*) [ -z "$FAKE_OPEN_PR" ] || { echo "a pull request already exists" >&2; exit 1; } ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+"""
+PIN_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+class PinPullRequestTest(unittest.TestCase):
+    """The pin job's step that opens the pin PR, run with bash against a stand-in `gh`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        self.work = self.tmp / "work"
+        for caller in ("examples/claude-review.yml", ".github/workflows/code-review.yml"):
+            (self.work / caller).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / caller, self.work / caller)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "gh").write_text(FAKE_GH)
+        (self.bin / "gh").chmod(0o755)
+        self.log = self.tmp / "gh.log"
+        self.script = self.tmp / "open-pin-pr.sh"
+        self.script.write_text(value(f"{step_running('pin', 'createCommitOnBranch')} | .run"))
+
+    def open_pin_pr(self, branch_exists, open_pr=""):
+        env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "HOME": str(self.tmp),
+            "GH_LOG": str(self.log),
+            "RUNNER_TEMP": str(self.tmp),
+            "GH_TOKEN": "unused",
+            "REPOSITORY": "cipherstash/workflows",
+            "VERSION": "2.0.0",
+            "SHA": PIN_SHA,
+            "FAKE_BRANCH": "yes" if branch_exists else "",
+            "FAKE_OPEN_PR": open_pr,
+        }
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", str(self.script)],
+            cwd=self.work,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.calls = self.log.read_text(encoding="utf-8").splitlines()
+        self.sent = json.loads((self.tmp / "sent.json").read_text(encoding="utf-8"))
+        return result
+
+    def called(self, prefix):
+        return [call for call in self.calls if call.startswith(prefix)]
+
+    def assert_committed_at_the_release(self):
+        commit = self.sent["variables"]["input"]
+        self.assertEqual(commit["branch"]["branchName"], "release/pin-v2.0.0")
+        self.assertEqual(commit["expectedHeadOid"], PIN_SHA)
+        self.assertEqual(commit["message"]["headline"], "chore(release): pin v2.0.0")
+
+    def test_makes_the_branch_commits_and_opens_the_pin_pr(self):
+        self.open_pin_pr(branch_exists=False)
+        self.assertEqual(len(self.called("api --method POST repos/cipherstash/workflows/git/refs ")), 1)
+        self.assertEqual(self.called("api --method PATCH"), [])
+        self.assert_committed_at_the_release()
+        self.assertEqual(len(self.called("pr create ")), 1)
+
+    def test_a_rerun_moves_the_branch_back_to_the_release_and_keeps_the_open_pin_pr(self):
+        result = self.open_pin_pr(branch_exists=True, open_pr="98")
+        self.assertEqual(self.called("api --method POST"), [])
+        [move] = self.called("api --method PATCH")
+        self.assertIn("repos/cipherstash/workflows/git/refs/heads/release/pin-v2.0.0", move)
+        self.assertIn(f"sha={PIN_SHA}", move)
+        self.assertIn("force=true", move)
+        self.assert_committed_at_the_release()
+        self.assertEqual(self.called("pr create "), [])
+        self.assertIn("#98", result.stdout)
+
+    def test_a_rerun_opens_the_pin_pr_if_the_first_attempt_did_not(self):
+        self.open_pin_pr(branch_exists=True)
+        self.assertEqual(len(self.called("api --method PATCH")), 1)
+        self.assert_committed_at_the_release()
+        self.assertEqual(len(self.called("pr create ")), 1)
 
 
 class ReleaseChecksWorkflowTest(unittest.TestCase):

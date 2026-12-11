@@ -70,10 +70,10 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-workflows: write
+      # Only reads the release's commit of this public repository, so the App's token is not needed here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.release-please.outputs.sha }}
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
       # The logic is in .github/scripts/pin_release.py, which tests/test_pin_release.py tests. It stops, changing
       # nothing, if the version or the SHA is malformed, or if a caller does not have exactly one line to pin.
@@ -84,6 +84,10 @@ jobs:
         run: .github/scripts/pin_release.py "$VERSION" "$SHA"
       # Makes a branch at the release's commit, commits both callers to it with GraphQL's createCommitOnBranch, and
       # opens the pull request. expectedHeadOid makes the commit fail if the branch moved after it was made.
+      #
+      # A re-run of the job finds the branch, and perhaps the pin PR, from the earlier attempt. So it force-moves the
+      # branch back to the release's commit and commits again, which drops anything committed to the branch since, and
+      # opens the pin PR only if none is open from the branch.
       - name: Open the pin PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -94,7 +98,11 @@ jobs:
           set -euo pipefail
           branch="release/pin-v$VERSION"
           title="chore(release): pin v$VERSION"
-          gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$SHA" > /dev/null
+          if gh api "repos/$REPOSITORY/git/ref/heads/$branch" --silent 2> /dev/null; then
+            gh api --method PATCH "repos/$REPOSITORY/git/refs/heads/$branch" -f "sha=$SHA" -F force=true > /dev/null
+          else
+            gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/heads/$branch" -f "sha=$SHA" > /dev/null
+          fi
           jq --null-input \
             --arg repository "$REPOSITORY" --arg branch "$branch" --arg head "$SHA" --arg title "$title" \
             --arg example "$(base64 --wrap=0 examples/claude-review.yml)" \
@@ -119,5 +127,11 @@ jobs:
           Before merging, add any edits that the release needs, such as removing a caller \`if:\` condition that the
           release makes redundant, or updating README text that names the pinned release. See "Releases" in the README.
           EOF
-          gh pr create --repo "$REPOSITORY" --base main --head "$branch" --title "$title" \
-            --body-file "$RUNNER_TEMP/pin-body.md"
+          open_pr="$(gh pr list --repo "$REPOSITORY" --base main --head "$branch" --state open \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$open_pr" ]; then
+            echo "The pin PR, #$open_pr, is already open from $branch, which now has the new commit."
+          else
+            gh pr create --repo "$REPOSITORY" --base main --head "$branch" --title "$title" \
+              --body-file "$RUNNER_TEMP/pin-body.md"
+          fi

@@ -592,6 +592,7 @@ Both files get the same change, so they stay the same byte for byte.
 `.github/scripts/pin_release.py` makes the change, and `tests/test_pin_release.py` tests it.
 The release GitHub App makes the commit through GitHub's API, so GitHub signs it.
 The pin PR makes no release.
+If the pin job fails, re-run it. A re-run moves `release/pin-v<version>` back to the release's commit and commits again, and opens the pin PR only if it is not open already. So add your own edits to the pin PR only once the job has passed.
 
 Before you merge it, add by hand any edits that the release makes necessary, for example:
 
