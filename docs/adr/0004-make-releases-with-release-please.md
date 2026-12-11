@@ -33,6 +33,10 @@ The changelog shows `feat`, `fix`, `docs` and `revert` changes, and each of them
 - **The checks are jobs of their own,** in `.github/workflows/release-checks.yml`, so each one can be a required status check. In cipherstash/skills, they are steps of the `validate` job. They are apart from `.github/workflows/checks.yml` because they run again whenever a pull request is edited. In `checks.yml`, that would run the whole test matrix on every edit. Skipping the other jobs on an edit would not work: a skipped job reports as passing, so it would hide an earlier failure.
 - **The release workflow pins every action by full commit,** like the rest of this repository. So the `zizmor` and `actions-lock` jobs check it too.
 
+## Differences from the spec
+
+- **The version check runs on every pull request, and passes for a base other than `main`.** The spec ([#92](https://github.com/cipherstash/workflows/issues/92)) has it fail whenever the version differs from the base branch's. A stacked pull request into a feature branch does not release anything, so the check passes it without comparing. The check still runs, and reports a result, on every pull request, so it can be a required status check: a check that did not run at all would leave the pull request waiting for it. It also compares with the point where the branch left `main`, not the tip of `main`, so a release merged after the branch started does not fail it.
+
 ## Settings this needs
 
 A repository admin makes these changes by hand ([#94](https://github.com/cipherstash/workflows/issues/94), [#96](https://github.com/cipherstash/workflows/issues/96)). Make them before the release workflow first runs.
