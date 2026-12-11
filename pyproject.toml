@@ -44,6 +44,7 @@ module = [
     "test_authorization",
     "test_check_lock",
     "test_check_pr_title",
+    "test_check_release_version",
     "test_decide",
     "test_decision_file",
     "test_example",
