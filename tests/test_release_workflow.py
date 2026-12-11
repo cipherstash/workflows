@@ -1,8 +1,9 @@
 """Releases are made by release-please (ADR 0004).
 
-These tests read the release-please configuration, the release workflow (with yq) and the checks workflow's title and
-version jobs. tests/test_check_pr_title.py, tests/test_check_release_version.py and tests/test_pin_release.py test what
-each command does. What release-please does inside, such as the version it chooses, is its own project's to test.
+These tests read the release-please configuration, the release workflow (with yq) and the release checks workflow's
+title and version jobs. tests/test_check_pr_title.py, tests/test_check_release_version.py and tests/test_pin_release.py
+test what each command does. What release-please does inside, such as the version it chooses, is its own project's to
+test.
 """
 
 import json
@@ -14,6 +15,7 @@ from harness import EXAMPLE, ROOT, _yq, readme_after
 
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CHECKS = ROOT / ".github" / "workflows" / "checks.yml"
+RELEASE_CHECKS = ROOT / ".github" / "workflows" / "release-checks.yml"
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 VERSION_FILE = ROOT / "version.txt"
@@ -191,39 +193,57 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(value(f"{opener} | .env.GH_TOKEN"), "${{ steps.app-token.outputs.token }}")
 
 
-class ChecksWorkflowTest(unittest.TestCase):
-    """The title check and the version check, as jobs of the checks workflow, so each can be a required check."""
+class ReleaseChecksWorkflowTest(unittest.TestCase):
+    """The title check and the version check, as jobs of their own workflow, so each can be a required check."""
 
     def test_runs_again_when_a_pull_request_is_edited(self):
         # GitHub sends edited when a title or base changes. Without it, a fixed title keeps its failure, and a stacked
         # pull request retargeted to main is never given the version check.
-        self.assertEqual(lines(".on.pull_request.types[]", CHECKS), ["opened", "synchronize", "reopened", "edited"])
+        self.assertEqual(
+            lines(".on.pull_request.types[]", RELEASE_CHECKS), ["opened", "synchronize", "reopened", "edited"]
+        )
 
-    def test_both_checks_run_only_on_pull_requests(self):
+    def test_runs_only_on_pull_requests(self):
         # A push to main has no title and no base branch.
+        self.assertEqual(lines(".on | keys | .[]", RELEASE_CHECKS), ["pull_request"])
+
+    def test_has_only_the_title_and_version_checks(self):
+        # Both are quick, so running them on every edit, a body edit included, costs little.
+        self.assertEqual(lines(".jobs | keys | .[]", RELEASE_CHECKS), ["pull-request-title", "release-version"])
+
+    def test_a_newer_run_cancels_an_older_one(self):
+        # Every run checks the same two things, for the pull request's current title, base and head.
+        group = value(".concurrency.group", RELEASE_CHECKS)
+        self.assertEqual(group, "${{ github.workflow }}-${{ github.event.pull_request.number }}")
+        self.assertEqual(value('.concurrency."cancel-in-progress"', RELEASE_CHECKS), "true")
+
+    def test_an_edit_does_not_run_the_other_checks(self):
+        # An edit, such as a change to the body, would otherwise run and cancel every check. And a skipped job reports
+        # as passing, so an edit run that skipped a job would hide that job's failure in the run before it.
+        self.assertNotIn("edited", lines(".on.pull_request.types[]?", CHECKS))
         for job in ("pull-request-title", "release-version"):
             with self.subTest(job=job):
-                self.assertEqual(value(f'.jobs."{job}".if', CHECKS), "${{ github.event_name == 'pull_request' }}")
+                self.assertEqual(value(f'.jobs | has("{job}")', CHECKS), "false")
 
     def test_passes_the_title_through_the_environment(self):
         # Through env, not an expression in the script, so a title is never run as shell.
-        step = step_running('"pull-request-title"', ".github/scripts/check_pr_title.py", CHECKS)
-        self.assertEqual(value(f"{step} | .env.TITLE", CHECKS), "${{ github.event.pull_request.title }}")
-        self.assertEqual(value(f"{step} | .run", CHECKS), ".github/scripts/check_pr_title.py")
+        step = step_running('"pull-request-title"', ".github/scripts/check_pr_title.py", RELEASE_CHECKS)
+        self.assertEqual(value(f"{step} | .env.TITLE", RELEASE_CHECKS), "${{ github.event.pull_request.title }}")
+        self.assertEqual(value(f"{step} | .run", RELEASE_CHECKS), ".github/scripts/check_pr_title.py")
 
     def test_passes_the_base_and_head_branches_through_the_environment(self):
-        step = step_running('"release-version"', ".github/scripts/check_release_version.py", CHECKS)
-        self.assertEqual(value(f"{step} | .env.BASE", CHECKS), "${{ github.base_ref }}")
-        self.assertEqual(value(f"{step} | .env.HEAD_BRANCH", CHECKS), "${{ github.head_ref }}")
+        step = step_running('"release-version"', ".github/scripts/check_release_version.py", RELEASE_CHECKS)
+        self.assertEqual(value(f"{step} | .env.BASE", RELEASE_CHECKS), "${{ github.base_ref }}")
+        self.assertEqual(value(f"{step} | .env.HEAD_BRANCH", RELEASE_CHECKS), "${{ github.head_ref }}")
         self.assertEqual(
-            value(f"{step} | .run", CHECKS), '.github/scripts/check_release_version.py "$BASE" "$HEAD_BRANCH"'
+            value(f"{step} | .run", RELEASE_CHECKS), '.github/scripts/check_release_version.py "$BASE" "$HEAD_BRANCH"'
         )
 
     def test_the_version_check_has_the_history_it_compares(self):
         # A full checkout fetches every branch as origin/<branch>, so the command finds origin/main and the merge base.
-        checkout = step_using('"release-version"', "actions/checkout", CHECKS)
-        self.assertEqual(value(f'{checkout} | .with."fetch-depth"', CHECKS), "0")
-        self.assertEqual(value(f'{checkout} | .with."persist-credentials"', CHECKS), "false")
+        checkout = step_using('"release-version"', "actions/checkout", RELEASE_CHECKS)
+        self.assertEqual(value(f'{checkout} | .with."fetch-depth"', RELEASE_CHECKS), "0")
+        self.assertEqual(value(f'{checkout} | .with."persist-credentials"', RELEASE_CHECKS), "false")
 
 
 def readme_section(heading):

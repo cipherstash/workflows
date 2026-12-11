@@ -561,7 +561,7 @@ The squash commit message is the pull request body, so the footer goes into the 
 GitHub's Revert button gives a pull request a title such as `Revert "feat: add an input"`. The check fails that title.
 Retitle it `revert: <description>`, such as `revert: add an input`.
 
-The `pull-request-title` check runs on every pull request, and again when you edit the title.
+The `pull-request-title` check runs on every pull request, and again when you edit the title or anything else about the pull request.
 
 ### Changing the version
 
@@ -742,7 +742,8 @@ Every pull request, and every push to `main`, runs these checks:
   - in the same job, a check of `request-decision/test` itself, run by `request-decision/test-runner`.
 - `zizmor`, a security linter for GitHub Actions, over the workflows, the example callers in `examples/`, and `.github/dependabot.yml`.
 - `actions-lock`, which checks the workflow lockfile.
-- on pull requests only, `pull-request-title` and `release-version`. See [Releases](#releases).
+- on pull requests only, `pull-request-title` and `release-version`, from `.github/workflows/release-checks.yml`. See [Releases](#releases).
+  These two also run when a pull request is edited. The other checks do not, so an edit does not run the test matrix again.
 
 The request decision's rules are tested against saved event payloads. `request-decision/test` runs `request-decision/decision.jq` on each one, so the tests need no network and run anywhere with `bash` and `jq`:
 
