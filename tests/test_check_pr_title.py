@@ -98,6 +98,27 @@ class TitleCheckTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertRejects(title, "scope")
 
+    def test_a_scope_is_one_line(self):
+        for title, accepted in (
+            ("feat(decide): x", True),
+            ("feat(a-b): x", True),
+            ("feat(a,b)!: x", True),
+            ("feat(a\nb): x", False),
+            ("feat(a\rb): x", False),
+            ("feat(a\r\nb): x", False),
+            ("feat(a\nb)!: x", False),
+            ("feat(a\n): x", False),
+            ("feat(\na): x", False),
+            ("feat(): x", False),
+        ):
+            with self.subTest(title=title):
+                if accepted:
+                    self.assertAccepts(title)
+                elif "\n" in title or "\r" in title:
+                    self.assertRejects(title, "more than one line")
+                else:
+                    self.assertRejects(title, "scope")
+
     def test_rejects_other_malformed_titles(self):
         for title in ("feat!(scope): bang before the scope", " feat: leading space", "feat: two\nlines"):
             with self.subTest(title=title):

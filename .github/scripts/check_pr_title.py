@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pull request title check (ADR 0004), run by the pull-request-title job in .github/workflows/checks.yml.
+"""Pull request title check (ADR 0004), run by the pull-request-title job in .github/workflows/release-checks.yml.
 
 Usage: TITLE=<pull request title> .github/scripts/check_pr_title.py
 
@@ -17,10 +17,10 @@ import sys
 
 # Shown in the changelog, and each makes a release: feat, fix, docs, revert. Hidden, and none makes a release: the rest.
 TYPES = ("feat", "fix", "docs", "revert", "perf", "refactor", "chore", "test", "ci", "build", "style")
-HEADER = re.compile(rf"(?:{'|'.join(TYPES)})(?:\([^()\s][^()]*\))?!?: \S.*")
+HEADER = re.compile(rf"(?:{'|'.join(TYPES)})(?:\([^()\s][^()\r\n]*\))?!?: \S.*")
 # What comes before the colon: the type, and an optional scope and `!`. Matched from the start of it, so the type is
 # found even when the rest is malformed.
-TYPE_SCOPE_AND_BANG = re.compile(r"(?P<type>[^(!\s]*)(?:\([^()\s][^()]*\))?!?")
+TYPE_SCOPE_AND_BANG = re.compile(r"(?P<type>[^(!\s]*)(?:\([^()\s][^()\r\n]*\))?!?")
 # The title GitHub gives a pull request made with its Revert button.
 GITHUB_REVERT = re.compile(r'Revert "(?P<title>.*)"', re.DOTALL)
 HOW_TO_WRITE_A_TITLE = (
