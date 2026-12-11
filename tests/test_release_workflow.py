@@ -6,16 +6,27 @@ each command does. What release-please does inside, such as the version it choos
 """
 
 import json
+import re
 import subprocess
 import unittest
 
-from harness import ROOT, _yq, readme_after
+from harness import EXAMPLE, ROOT, _yq, readme_after
 
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CHECKS = ROOT / ".github" / "workflows" / "checks.yml"
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 MANIFEST = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
 VERSION_FILE = ROOT / "version.txt"
+# The release the example caller pins, as the pin PR writes it: `...claude-review.yml@<sha> # v<version>`.
+PINNED_RELEASE = re.compile(r"claude-review\.yml@[0-9a-f]{40} # v(\d+)\.(\d+)\.(\d+)$", re.MULTILINE)
+
+
+def pinned_release():
+    """The release the example caller pins, as (major, minor, patch)."""
+    found = PINNED_RELEASE.findall(EXAMPLE.read_text(encoding="utf-8"))
+    if len(found) != 1:
+        raise AssertionError(f"want the example caller to pin one release, found {found}")
+    return tuple(int(part) for part in found[0])
 
 
 def git(*args):
@@ -30,10 +41,12 @@ class ReleasePleaseConfigTest(unittest.TestCase):
     def test_writes_the_version_file_and_the_changelog_at_the_root(self):
         self.assertEqual(CONFIG.get("release-type"), "simple")
         self.assertEqual(self.package.get("changelog-path", "CHANGELOG.md"), "CHANGELOG.md")
-        self.assertEqual(VERSION_FILE.read_text(encoding="utf-8"), "1.0.0\n")
+        # The Release PR raises both together, so neither is fixed at 1.0.0 here.
+        self.assertEqual(VERSION_FILE.read_text(encoding="utf-8"), f"{MANIFEST['.']}\n")
 
     def test_starts_from_v1_0_0(self):
-        self.assertEqual(MANIFEST, {".": "1.0.0"})
+        self.assertEqual(list(MANIFEST), ["."])
+        self.assertRegex(MANIFEST["."], r"^[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertRegex(CONFIG.get("bootstrap-sha", ""), r"^[0-9a-f]{40}$")
         # v1.0.0 may not be fetched in a shallow checkout, so the commit is checked only where the tag is.
         try:
@@ -49,10 +62,19 @@ class ReleasePleaseConfigTest(unittest.TestCase):
         self.assertNotIn("bump-minor-pre-major", CONFIG)
         self.assertNotIn("bump-minor-pre-major", self.package)
 
-    def test_the_first_release_is_2_0_0(self):
-        # The `kind` output change merged without a `!`. Remove release-as, and this test, in the pin PR after v2.0.0
-        # (#96), so later releases follow the titles again.
-        self.assertEqual(self.package.get("release-as"), "2.0.0")
+    def test_the_first_release_is_2_0_0_and_release_as_goes_in_its_pin_pr(self):
+        # The `kind` output change merged without a `!`, so release-as makes the first release v2.0.0. Left in place,
+        # it would make every later release v2.0.0 too. The Release PR still needs it, so this fails from the pin PR
+        # for v2.0.0 on, the first pull request whose callers pin v2.0.0, until release-as is removed (#96).
+        if pinned_release() < (2, 0, 0):
+            self.assertEqual(self.package.get("release-as"), "2.0.0")
+        else:
+            self.assertNotIn(
+                "release-as",
+                self.package,
+                "The callers pin v2.0.0 or later, so remove release-as from release-please-config.json, and later "
+                "releases follow the pull request titles again.",
+            )
 
     def test_shows_features_fixes_docs_and_reverts_and_hides_the_other_types(self):
         sections = {entry["type"]: entry for entry in CONFIG["changelog-sections"]}

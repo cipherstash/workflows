@@ -597,7 +597,7 @@ Before you merge it, add by hand any edits that the release makes necessary, for
 
 - remove a part of the callers' `if:` condition that the release makes redundant, and its comment, in both files;
 - update README text that names the pinned release;
-- remove `release-as` from `release-please-config.json`, after v2.0.0.
+- remove `release-as` from `release-please-config.json`, in the pin PR for v2.0.0. `tests/test_release_workflow.py` fails until you do.
 
 Callers in other repositories get a Dependabot pull request for the new tag.
 
