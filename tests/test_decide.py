@@ -158,8 +158,9 @@ class GivenADraftOpened(unittest.TestCase):
         self.assertEqual(_yq(f"{inputs}.default").strip(), "false")
 
 
-# A team member's draft, with the review agent requested by another team member: the Requested reviewer event.
-REQUESTED_ON_DRAFT_CASE = CASES / "requested-reviewer-on-draft-skips-without-lookup"
+# A team member's pull request, with the review agent requested by another team member, before the membership lookup:
+# the Requested reviewer event. Each step below sets whether the pull request is a draft.
+REQUESTED_REVIEWER_CASE = CASES / "requested-reviewer-looks-up-membership"
 
 
 class GivenAPullRequestOpenedWithTheReviewAgentRequested(unittest.TestCase):
@@ -186,8 +187,7 @@ class GivenAPullRequestOpenedWithTheReviewAgentRequested(unittest.TestCase):
             event["pull_request"].update(draft=False)
 
         edits = [opened, requested] + ([marked_ready] if draft else [])
-        case = REQUESTED_ON_DRAFT_CASE
-        decisions = [decide(self, case, "pull_request", edit=edit, **env)["decision"] for edit in edits]
+        decisions = [decide(self, REQUESTED_REVIEWER_CASE, "pull_request", edit=e, **env)["decision"] for e in edits]
         return [edit.__name__ for edit, decision in zip(edits, decisions, strict=True) if decision != "skip"]
 
     def test_a_ready_pull_request_gets_one_review_from_the_request(self):
