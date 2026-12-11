@@ -18,10 +18,12 @@ import sys
 # Shown in the changelog, and each makes a release: feat, fix, docs, revert. Hidden, and none makes a release: the rest.
 TYPES = ("feat", "fix", "docs", "revert", "perf", "refactor", "chore", "test", "ci", "build", "style")
 HEADER = re.compile(rf"(?:{'|'.join(TYPES)})(?:\([^()\s][^()]*\))?!?: \S.*")
-PREFIX = re.compile(r"(?P<type>[^(!\s]*)(?P<scope>\([^()\s][^()]*\))?!?")
+# What comes before the colon: the type, and an optional scope and `!`. Matched from the start of it, so the type is
+# found even when the rest is malformed.
+TYPE_SCOPE_AND_BANG = re.compile(r"(?P<type>[^(!\s]*)(?:\([^()\s][^()]*\))?!?")
 # The title GitHub gives a pull request made with its Revert button.
 GITHUB_REVERT = re.compile(r'Revert "(?P<title>.*)"', re.DOTALL)
-FORM = (
+HOW_TO_WRITE_A_TITLE = (
     "Write it as `<type>(<scope>): <description>`, where the scope and a `!` before the colon are optional, and the "
     f"type is one of: {', '.join(TYPES)}. For example: `fix(decide): skip a draft when it is opened`."
 )
@@ -46,13 +48,13 @@ def problem_with(title: str) -> str | None:
     if ":" not in title:
         return "has no colon after the type"
     prefix, description = title.split(":", 1)
-    parts = PREFIX.fullmatch(prefix)
-    kind = re.split(r"[(!\s]", prefix, maxsplit=1)[0]
-    if not kind:
+    type_and_scope = TYPE_SCOPE_AND_BANG.match(prefix)
+    if type_and_scope is None or not type_and_scope.group("type"):
         return "does not start with a type"
+    kind = type_and_scope.group("type")
     if kind not in TYPES:
         return f"starts with `{kind}`, but `{kind}` is not one of the types"
-    if not parts:
+    if type_and_scope.end() != len(prefix):
         return "has a badly formed scope: put it in brackets straight after the type, with no spaces before it"
     if not description.strip():
         return "has no description after the colon"
@@ -68,7 +70,7 @@ def main() -> int:
         return 2
     problem = problem_with(title)
     if problem:
-        print(f"The pull request title {title!r} {problem}. {FORM}")
+        print(f"The pull request title {title!r} {problem}. {HOW_TO_WRITE_A_TITLE}")
         return 1
     print(f"The pull request title {title!r} follows Conventional Commits.")
     return 0
