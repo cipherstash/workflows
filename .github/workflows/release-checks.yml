@@ -1,0 +1,64 @@
+# Checks each pull request for release-please (ADR 0004): that its title is a Conventional Commits header, and that it
+# leaves the version alone unless it is the Release PR. Each check is a job of its own, so each can be a required check.
+#
+# These checks are apart from checks.yml because they must also run when a pull request is edited: GitHub sends edited
+# when a title or base changes, so a fixed title clears the title check, and a stacked pull request retargeted to main
+# gets the version check. In checks.yml, edited would run the whole test matrix again on every edit, a body edit
+# included, and cancel the run in progress. Skipping those jobs on edited would not help: a skipped job reports as
+# passing, so the edit's run would hide a failure in the run before it. Both checks here take seconds, so they run in
+# full on every edit.
+name: Release checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# A newer run for a pull request cancels an older one still running. Every run checks the same two things, for the pull
+# request's current title, base and head, so the newer run's result is the one that counts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # Fails a pull request whose title is not a Conventional Commits header. Pull requests merge by squash, with the
+  # title as the commit title, and release-please works out the version and the changelog from those titles.
+  # The logic is in .github/scripts/check_pr_title.py, which tests/test_check_pr_title.py tests. The title goes in the
+  # environment rather than into the script text, so that it is never read as shell.
+  pull-request-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: .github/scripts/check_pr_title.py
+
+  # Fails a pull request into main that changes the version in version.txt, unless it is release-please's Release PR,
+  # whose branch starts with release-please--. The logic is in .github/scripts/check_release_version.py, which
+  # tests/test_check_release_version.py tests. It runs on every pull request, and passes without checking for a base
+  # other than main, so it can be a required check.
+  release-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Full history, which also fetches every branch as origin/<branch>, so the check can compare with the point where
+      # the pull request branched from origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the version
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: .github/scripts/check_release_version.py "$BASE" "$HEAD_BRANCH"

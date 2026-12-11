@@ -1,6 +1,7 @@
 # Checks every pull request to this repository, and every push to main: lints and audits the workflows and the example
 # callers, checks the workflow lockfile, lints and type-checks the Python, runs the request decision's saved cases, and
-# runs the unit tests of the reusable workflow's Python steps on Python 3.10, 3.12 and 3.14.
+# runs the unit tests of the reusable workflow's Python steps on Python 3.10, 3.12 and 3.14. The pull request title and
+# version checks for release-please are in release-checks.yml, because they also run when a pull request is edited.
 name: Checks
 
 on:

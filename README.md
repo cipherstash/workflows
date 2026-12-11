@@ -512,11 +512,107 @@ Their requests to the routines are queued separately, because the reusable workf
 On a comment command, both add the same 👀 reaction as the same bot, and GitHub keeps only one.
 So the self-test's 👀 check passes even if its own reaction failed; `tests/test_react.py` covers the reaction step itself.
 
-When the example's pin moves to a new release, copy the example over `code-review.yml` in the same pull request.
+After each release, the release workflow opens a pin PR that moves both files to the new release, in the same way.
+See [Releases](#releases).
+If you change the example by hand, copy it over `code-review.yml` in the same pull request.
 `tests/test_own_caller.py` fails until the two files match.
-Dependabot does not bump this pin, so the two never drift apart.
+Dependabot does not bump this pin, so the two files stay the same.
 
 The real review routine must list `cipherstash/workflows` among its repositories.
+
+## Releases
+
+release-please makes the releases of the shared workflow, as in cipherstash/skills. [ADR 0004](docs/adr/0004-make-releases-with-release-please.md) records why, and lists the repository settings this needs.
+
+### The Release PR
+
+On each push to `main`, [`.github/workflows/release.yml`](.github/workflows/release.yml) runs release-please.
+release-please keeps one Release PR open.
+The Release PR collects the changes merged since the last release, raises the version in `version.txt`, and adds the changes to `CHANGELOG.md`.
+Read its changelog to see the release notes before you release.
+
+To make a release, merge the Release PR.
+Merging it tags `v<version>` and publishes a GitHub Release with the same notes.
+You can leave the Release PR open to put several changes in one release.
+
+The first release under this process is v2.0.0, set by `release-as` in `release-please-config.json`.
+After that, the version comes from the pull request titles.
+
+### Pull request titles
+
+Pull requests merge by squash, so the title becomes the commit title on `main`.
+release-please works out the version and the changelog from those titles.
+So each title must follow [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <description>`, where the scope is optional.
+For example: `fix(decide): skip a draft when it is opened`.
+
+| Type | In the changelog | Version it raises |
+| --- | --- | --- |
+| `feat` | Yes, under Features | Minor |
+| `fix` | Yes, under Bug Fixes | Patch |
+| `docs` | Yes, under Documentation | Patch |
+| `revert` | Yes, under Reverts | Patch |
+| `perf`, `refactor`, `chore`, `test`, `ci`, `build`, `style` | No | None |
+
+A change that breaks callers, such as a renamed output or a new permission, raises the major version.
+Mark it with `!` before the colon, such as `feat(decide)!: rename the ready kind`.
+Add a footer to the pull request body that starts `BREAKING CHANGE:` and says what callers must change.
+The squash commit message is the pull request body, so the footer goes into the release notes.
+
+release-please reads the whole body, not only the title, and the title check does not see the body.
+So take care with these lines in a pull request body, even inside a code block:
+
+- a line that starts `BREAKING CHANGE:` raises the major version;
+- a paragraph that starts `<type>:`, such as `feat: add an input`, counts as another change, and can raise the version;
+- a line that starts `Release-As:` sets the version of the next release.
+
+GitHub's Revert button gives a pull request a title such as `Revert "feat: add an input"`. The check fails that title.
+Retitle it `revert: <description>`, such as `revert: add an input`.
+
+The `pull-request-title` check runs on every pull request, and again when you edit the title or anything else about the pull request.
+
+### Changing the version
+
+Only the Release PR changes the version.
+The `release-version` check fails a pull request into `main` that changes `version.txt`.
+Only a branch whose name starts with `release-please--`, as the Release PR's does, can change it.
+Never change the version by hand.
+For a pull request into another branch, such as a feature branch, the check passes without comparing.
+
+### Running the checks yourself
+
+Both checks need only `python3` and `git`. Run them from the repository's root:
+
+```sh
+TITLE='fix(decide): skip a draft when it is opened' .github/scripts/check_pr_title.py
+git fetch origin main
+.github/scripts/check_release_version.py main "$(git branch --show-current)"
+```
+
+Each prints what is wrong and exits with 1 when it fails.
+
+### The pin PR
+
+After a release, the release workflow opens a pin PR, titled `chore(release): pin v<version>`.
+The pin PR moves the example caller and this repository's own caller to the release's commit, as `<sha> # v<version>`.
+Both files get the same change, so they stay the same byte for byte.
+
+`.github/scripts/pin_release.py` makes the change, and `tests/test_pin_release.py` tests it.
+The release GitHub App makes the commit through GitHub's API, so GitHub signs it.
+The pin PR makes no release.
+If the pin job fails, re-run it. A re-run moves `release/pin-v<version>` back to the release's commit and commits again, and opens the pin PR only if it is not open already. So add your own edits to the pin PR only once the job has passed.
+If the pin PR has merged already, a re-run changes nothing.
+
+Before you merge it, add by hand any edits that the release makes necessary, for example:
+
+- remove a part of the callers' `if:` condition that the release makes redundant, and its comment, in both files;
+- update README text that names the pinned release;
+- remove `release-as` from `release-please-config.json`, in the pin PR for v2.0.0. `tests/test_release_workflow.py` fails until you do.
+
+Merge the pin PR for v2.0.0 before any other pull request.
+Until it removes `release-as`, the next Release PR would make v2.0.0 again.
+Until it merges, the `release-version` check fails every other pull request into `main`, except the Release PR.
+
+Callers in other repositories get a Dependabot pull request for the new tag.
 
 ## Self-test
 
@@ -659,6 +755,8 @@ Every pull request, and every push to `main`, runs these checks:
   - in the same job, a check of `request-decision/test` itself, run by `request-decision/test-runner`.
 - `zizmor`, a security linter for GitHub Actions, over the workflows, the example callers in `examples/`, and `.github/dependabot.yml`.
 - `actions-lock`, which checks the workflow lockfile.
+- on pull requests only, `pull-request-title` and `release-version`, from `.github/workflows/release-checks.yml`. See [Releases](#releases).
+  These two also run when a pull request is edited. The other checks do not, so an edit does not run the test matrix again.
 
 The request decision's rules are tested against saved event payloads. `request-decision/test` runs `request-decision/decision.jq` on each one, so the tests need no network and run anywhere with `bash` and `jq`:
 
