@@ -53,6 +53,11 @@ class ExampleCallerTest(unittest.TestCase):
                 if decision_for(comment_event(body))["decision"] == "fire":
                     self.assertTrue(runs(comment_event(body)))
 
+    def test_the_header_says_how_many_reviews_a_draft_gets(self):
+        header = EXAMPLE.read_text(encoding="utf-8").split("\nname:")[0]
+        self.assertIn("`review-drafts: true`", header)
+        self.assertNotIn("in its Reviewers box, on drafts too", header)
+
     def test_a_comment_on_a_plain_issue_starts_no_job(self):
         self.assertFalse(runs(comment_event(on_pull_request=False)))
 

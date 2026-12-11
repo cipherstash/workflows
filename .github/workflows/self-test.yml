@@ -100,8 +100,9 @@ jobs:
 
   # Calls the review workflow with the stub routine's trigger and token: this pull request's own version for a
   # pull_request event, and main's for a comment. A draft is tested only for a requested reviewer or a comment
-  # command, which the review workflow takes on drafts too. A push is tested only when a person made it, because the
-  # review workflow skips a bot's push; only a push is filtered on its sender.
+  # command: the comment command reviews drafts anyway, and review-drafts below makes Requested reviewer review them
+  # too. No other draft event reaches the review workflow from here. A push is tested only when a person made it,
+  # because the review workflow skips a bot's push; only a push is filtered on its sender.
   #
   # For a comment, the condition is a filter only, and lets through nothing the review workflow would skip as not a
   # comment command, so a red test always means something: the first line must be `@cipherstash-agent review` followed
@@ -151,6 +152,8 @@ jobs:
       app-client-id: ${{ vars.CLAUDE_REVIEW_APP_CLIENT_ID }}
       # A short settle wait, so a run for a push stays quick. Two pushes within a minute still test the superseded skip.
       settle-minutes: 1
+      # Requested reviewer skips a draft unless this is true, and requesting the review agent is how to test a draft.
+      review-drafts: true
     secrets:
       CLAUDE_ROUTINE_TOKEN: ${{ secrets.CLAUDE_ROUTINE_INTEGRATION_TEST_TOKEN }}
       CLAUDE_REVIEW_APP_PRIVATE_KEY: ${{ secrets.CLAUDE_REVIEW_APP_PRIVATE_KEY }}

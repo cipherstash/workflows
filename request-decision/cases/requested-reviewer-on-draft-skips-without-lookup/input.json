@@ -1,7 +1,7 @@
 {
   "event_name": "pull_request",
   "review_agent": "cipherstash-agent",
-  "membership": "member",
+  "membership": null,
   "event": {
     "action": "review_requested",
     "number": 42,
