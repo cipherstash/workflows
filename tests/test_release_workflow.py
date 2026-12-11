@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -198,10 +199,17 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("${{", script)
         self.assertEqual(value(f"{opener} | .env.GH_TOKEN"), "${{ steps.app-token.outputs.token }}")
 
+    def test_commits_every_caller_the_pin_update_rewrites(self):
+        callers = runpy.run_path(str(ROOT / ".github" / "scripts" / "pin_release.py"))["CALLERS"]
+        script = value(f"{step_running('pin', 'createCommitOnBranch')} | .run")
+        committed = re.findall(r'\{path: "([^"]+)", contents: \$\w+\}', script)
+        self.assertEqual(committed, [str(caller) for caller in callers])
+
 
 # A stand-in for `gh`, which logs each call to GH_LOG, one per line, and answers as the GitHub API would. FAKE_BRANCH
-# says whether the pin branch is there already, from an earlier attempt, and FAKE_OPEN_PR is the number of the pin PR
-# already open from it, if any. The GraphQL request is kept as RUNNER_TEMP/sent.json.
+# says whether the pin branch is there already, from an earlier attempt, FAKE_OPEN_PR is the number of the pin PR
+# already open from it, if any, and FAKE_MERGED_PR the number of a pin PR from it already merged, if any. The GraphQL
+# request is kept as RUNNER_TEMP/sent.json.
 FAKE_GH = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$1 $2 $3" in
@@ -209,7 +217,12 @@ case "$1 $2 $3" in
   "api --method POST") [ -z "$FAKE_BRANCH" ] || { echo "HTTP 422: Reference already exists" >&2; exit 1; } ;;
   "api --method PATCH") ;;
   "api graphql --input") cp "$4" "$RUNNER_TEMP/sent.json" ;;
-  "pr list "*) echo "$FAKE_OPEN_PR" ;;
+  "pr list "*)
+    case "$*" in
+      *"--state merged"*) echo "$FAKE_MERGED_PR" ;;
+      *"--state open"*) echo "$FAKE_OPEN_PR" ;;
+      *) echo "unexpected: $*" >&2; exit 64 ;;
+    esac ;;
   "pr create "*) [ -z "$FAKE_OPEN_PR" ] || { echo "a pull request already exists" >&2; exit 1; } ;;
   *) echo "unexpected: $*" >&2; exit 64 ;;
 esac
@@ -236,7 +249,7 @@ class PinPullRequestTest(unittest.TestCase):
         self.script = self.tmp / "open-pin-pr.sh"
         self.script.write_text(value(f"{step_running('pin', 'createCommitOnBranch')} | .run"))
 
-    def open_pin_pr(self, branch_exists, open_pr=""):
+    def open_pin_pr(self, branch_exists, open_pr="", merged_pr="", succeeds=True):
         env = {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(self.tmp),
@@ -248,6 +261,7 @@ class PinPullRequestTest(unittest.TestCase):
             "SHA": PIN_SHA,
             "FAKE_BRANCH": "yes" if branch_exists else "",
             "FAKE_OPEN_PR": open_pr,
+            "FAKE_MERGED_PR": merged_pr,
         }
         result = subprocess.run(
             ["bash", "-eo", "pipefail", str(self.script)],
@@ -257,9 +271,10 @@ class PinPullRequestTest(unittest.TestCase):
             text=True,
             check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.calls = self.log.read_text(encoding="utf-8").splitlines()
-        self.sent = json.loads((self.tmp / "sent.json").read_text(encoding="utf-8"))
+        if succeeds:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.sent = json.loads((self.tmp / "sent.json").read_text(encoding="utf-8"))
         return result
 
     def called(self, prefix):
@@ -294,6 +309,13 @@ class PinPullRequestTest(unittest.TestCase):
         self.assertEqual(len(self.called("api --method PATCH")), 1)
         self.assert_committed_at_the_release()
         self.assertEqual(len(self.called("pr create ")), 1)
+
+    def test_a_rerun_after_the_pin_pr_merged_leaves_the_branch_and_opens_no_pin_pr(self):
+        result = self.open_pin_pr(branch_exists=True, merged_pr="98", succeeds=False)
+        self.assertEqual(self.called("api --method"), [])
+        self.assertEqual(self.called("api graphql"), [])
+        self.assertEqual(self.called("pr create "), [])
+        self.assertIn("#98", result.stdout + result.stderr)
 
 
 class ReleaseChecksWorkflowTest(unittest.TestCase):

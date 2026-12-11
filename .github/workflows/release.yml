@@ -87,7 +87,8 @@ jobs:
       #
       # A re-run of the job finds the branch, and perhaps the pin PR, from the earlier attempt. So it force-moves the
       # branch back to the release's commit and commits again, which drops anything committed to the branch since, and
-      # opens the pin PR only if none is open from the branch.
+      # opens the pin PR only if none is open from the branch. If a pin PR from the branch has merged already, it
+      # changes nothing.
       - name: Open the pin PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -98,6 +99,12 @@ jobs:
           set -euo pipefail
           branch="release/pin-v$VERSION"
           title="chore(release): pin v$VERSION"
+          merged_pr="$(gh pr list --repo "$REPOSITORY" --base main --head "$branch" --state merged \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$merged_pr" ]; then
+            echo "The pin PR, #$merged_pr, has merged already from $branch, so there is nothing to do."
+            exit 0
+          fi
           if gh api "repos/$REPOSITORY/git/ref/heads/$branch" --silent 2> /dev/null; then
             gh api --method PATCH "repos/$REPOSITORY/git/refs/heads/$branch" -f "sha=$SHA" -F force=true > /dev/null
           else
