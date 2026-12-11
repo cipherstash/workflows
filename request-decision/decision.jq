@@ -6,11 +6,11 @@
 # Input: {event_name, event, review_agent, comment_command, trigger_events, authorization, review_drafts, membership,
 # run_url}, where comment_command, which may be missing or empty, is the comment command the caller chose,
 # trigger_events, which may be missing or empty, is the comma-separated list of trigger events the caller accepts,
-# review_drafts is true when the caller chose to review drafts when they are opened (anything else, or missing, means
-# false), authorization is "team" or "owner" (missing means "team"), membership is null before a lookup, or "member",
-# "not-member" or "lookup-failed" after one (owner authorization never reads it), and run_url, which may be missing, is
-# the link to the workflow run that sends the request: a run's link, or a run attempt's
-# (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
+# review_drafts is true when the caller chose to review drafts, when they are opened or the review agent is requested on
+# them (anything else, or missing, means false), authorization is "team" or "owner" (missing means "team"), membership
+# is null before a lookup, or "member", "not-member" or "lookup-failed" after one (owner authorization never reads
+# it), and run_url, which may be missing, is the link to the workflow run that sends the request: a run's link, or a
+# run attempt's (`…/actions/runs/<id>/attempts/<n>`). Output, exactly one of:
 #   {"decision": "skip", "reason": "<code>"}
 #   {"decision": "lookup", "requester": "<login>"}
 #   {"decision": "fire", "kind": "opened" or "marked-ready", "requester": "<login>",
@@ -109,9 +109,10 @@ def accepts($accepted; $name): $accepted == null or any($accepted[]; . == $name)
 # the caller sets only for Opened when review_drafts is true. The requester is the author. A pull request the review agent
 # opened is reviewed without a lookup: the agent opens most pull requests, and they need review too.
 # A pull request opened with the review agent already in its Reviewers box also sends a review request for the agent,
-# which the requested reviewer path handles (drafts included), so when the caller accepts Requested reviewer, Opened
-# skips the opening rather than review it twice. When the caller leaves Requested reviewer out of trigger_events, that
-# request skips as trigger-event-off, so Opened reviews the opening instead, and the pull request still gets a review.
+# which the requested reviewer path handles (drafts too, when review_drafts is true), so when the caller accepts
+# Requested reviewer, Opened skips the opening rather than review it twice. When the caller leaves Requested reviewer
+# out of trigger_events, that request skips as trigger-event-off, so Opened reviews the opening instead, and the pull
+# request still gets a review.
 # Only on opening: marking ready or reopening sends no new review request, so those still fire.
 def opened_or_marked_ready($kind; $accepted; $review_draft):
   . as $input
@@ -251,16 +252,18 @@ def comment_command:
 # Requested reviewer: the review agent requested, as a user, in a pull request's Reviewers box. A request for any
 # other user, or for a team (the payload then has requested_team and no requested_reviewer), is not one. The
 # requester is the person who made the request, the event's sender; the payload has no author_association for
-# them. Drafts are reviewed, because asking is explicit. A closed pull request is not, as for comment commands.
-# A fork's pull_request events get none of the repository's secrets, so the membership lookup could never
-# succeed: forks are skipped before it. Requests made by bots and by the review agent are skipped before any
-# lookup, so automation cannot start a review.
-def requested_reviewer:
+# them. A draft is skipped unless $review_draft is true, which the caller sets when review_drafts is true, as for
+# Opened: every automatic trigger event follows the caller's choice about drafts, and only the comment command reviews
+# a draft on demand. A closed pull request is not reviewed, as for comment commands. A fork's pull_request events get
+# none of the repository's secrets, so the membership lookup could never succeed: forks are skipped before it.
+# Requests made by bots and by the review agent are skipped before any lookup, so automation cannot start a review.
+def requested_reviewer($review_draft):
   .event.pull_request as $pr
   | .event.sender as $sender
   | request("requested-reviewer"; $sender.login; $pr.number; $pr.html_url) as $fire
   | if is_review_agent(.event.requested_reviewer.login) | not then skip("not-a-review-request")
     elif $pr.state == "closed" then skip("closed")
+    elif $pr.draft == true and ($review_draft | not) then skip("draft")
     elif fork($pr) then skip("fork")
     else gate_person($sender; $fire)
     end;
@@ -294,7 +297,7 @@ then opened_or_marked_ready($trigger_event; $accepted; $trigger_event == "opened
 elif $trigger_event == "push"
 then push
 elif $trigger_event == "requested-reviewer"
-then requested_reviewer
+then requested_reviewer(.review_drafts == true)
 elif $trigger_event == "comment-command"
 then comment_command
 else skip("not-a-review-request")

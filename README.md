@@ -17,7 +17,7 @@ It handles these trigger events.
 A trigger event that passes the checks becomes a review request, which is sent to the trigger endpoint.
 The review request names its trigger event as its kind, such as `opened` or `marked-ready`.
 
-**Opened**: a non-draft pull request opened or reopened, or a draft too when the `review-drafts` input is true (see [Reviewing drafts when they are opened](#reviewing-drafts-when-they-are-opened)).
+**Opened**: a non-draft pull request opened or reopened, or a draft too when the `review-drafts` input is true (see [Reviewing drafts](#reviewing-drafts)).
 
 **Marked ready**: a draft marked ready for review.
 
@@ -88,7 +88,7 @@ Use a command that ordinary comments do not start with, because every comment th
 - Only a request for the review agent itself counts, matched ignoring case. A request for any other person, or for a team, does nothing.
 - Requests made by bots, and by the review agent itself, never request a review, and no membership check is made for them.
 - A review request that GitHub makes by itself, such as one from a CODEOWNERS file, may have a sender that is not a person. A bot sender is skipped as `bot`, and a payload with no sender is skipped as `not-a-review-request`. Any other sender is treated as the requester and must be a team member.
-- It works on drafts, because asking is explicit.
+- On a draft, it reviews only when the `review-drafts` input is true, as for Opened (see [Reviewing drafts](#reviewing-drafts)). Otherwise it skips as `draft`, before any membership check, whenever and however the agent was requested. The draft check comes straight after the closed check, so on a draft it also comes before the fork, bot and review agent checks below: a request on a draft from a fork, or made by a bot or by the review agent, skips as `draft`. To review a draft on demand, use the comment command.
 - It does nothing on a closed or merged pull request.
 - It does nothing on a pull request from a fork, including a deleted fork. GitHub does not give a fork's `pull_request` events the repository's secrets, so the membership check could never succeed. On a fork, use the comment command instead.
 - Every request fires. To ask again, remove `cipherstash-agent` from the reviewers and request it again, or use the comment command.
@@ -137,8 +137,8 @@ So on pull requests that `cipherstash-agent` opened, only Opened, Marked ready, 
 If a pull request is opened with `cipherstash-agent` already requested as a reviewer, GitHub is expected to send both the `opened` event and a review request for the agent. This has not yet been confirmed by a live run (#45).
 When the agent is in the `opened` event's requested reviewers, what happens depends on whether the repository accepts Requested reviewer:
 
-- **Requested reviewer accepted** (the default, or `requested-reviewer` listed in `trigger-events`): the **Requested reviewer** request is the one that fires, so the pull request gets one review. Opened skips the opening with the reason `review-agent-requested` when no earlier skip, such as `draft`, `bot` or `fork`, applies. The Requested reviewer request works on drafts too, so a draft opened with the agent requested is reviewed as well. This needs the caller to listen for `review_requested`, as the example does: without it, that opening gets no review.
-- **Requested reviewer left out of `trigger-events`**: the Requested reviewer request skips as `trigger-event-off`, so Opened reviews the opening by its usual rules instead, if the repository accepts Opened. The pull request still gets one review. A draft is then skipped as `draft`, as for any opening.
+- **Requested reviewer accepted** (the default, or `requested-reviewer` listed in `trigger-events`): the **Requested reviewer** request is the one that fires, so the pull request gets one review. Opened skips the opening with the reason `review-agent-requested` when no earlier skip, such as `draft`, `bot` or `fork`, applies. On a draft, the Requested reviewer request also skips as `draft` unless `review-drafts` is true, so a draft opened with the agent requested is reviewed once, when it is marked ready. With `review-drafts: true` it is reviewed twice: once by the Requested reviewer request when it is opened, and once when it is marked ready. This needs the caller to listen for `review_requested`, as the example does: without it, that opening gets no review.
+- **Requested reviewer left out of `trigger-events`**: the Requested reviewer request skips as `trigger-event-off`, so Opened reviews the opening by its usual rules instead, if the repository accepts Opened. The pull request still gets one review. A draft is then skipped as `draft`, as for any opening, unless `review-drafts` is true.
 
 A release older than the `review-agent-requested` skip, such as v1.0.0, reviews both the opening and the Requested reviewer request.
 So the example caller, which pins v1.0.0, drops such an opening in its `if:`, and the Requested reviewer request gives the one review.
@@ -204,10 +204,10 @@ The input chooses only among the events the caller's `on:` block delivers. A reu
 The input works the same with owner authorization.
 Pin a release that has the `trigger-events` input before setting it: GitHub refuses to start a caller that passes an input the workflow does not have.
 
-#### Reviewing drafts when they are opened
+#### Reviewing drafts
 
-Opened skips drafts by default, so work in progress is not reviewed.
-To review a draft when it is opened or reopened, set the `review-drafts` input to `true` in the calling job's `with:`:
+Opened and Requested reviewer skip drafts by default, so work in progress is not reviewed, even when the review agent is requested on it, such as by a CODEOWNERS file.
+To review a draft when it is opened or reopened, or when the review agent is requested on it, set the `review-drafts` input to `true` in the calling job's `with:`:
 
 ```yaml
 jobs:
@@ -220,11 +220,14 @@ jobs:
 ```
 
 - A draft opened or reopened is then reviewed under the same rules as any other opening: its author must be a team member, and drafts from bots and from forks are still skipped.
-- A draft reviewed when it is opened is reviewed again when it is marked ready, by Marked ready, unless the repository turns off Marked ready by leaving `marked-ready` out of the `trigger-events` input. So by default a draft gets an early review when it is opened and a full review when it is finished.
+- A request for the review agent on a draft is then reviewed under the same rules as any other Requested reviewer request: the person who made it must be a team member.
+- A draft opened with the review agent already requested is reviewed once when it is opened, by the Requested reviewer request (Opened skips it as `review-agent-requested`), and again when it is marked ready.
+- A draft reviewed before it is ready is reviewed again when it is marked ready, by Marked ready, unless the repository turns off Marked ready by leaving `marked-ready` out of the `trigger-events` input. So by default a draft gets an early review when it is opened and a full review when it is finished.
 - Marked ready does not change. Pushes to a draft are still never reviewed.
-- The comment command and Requested reviewer work on drafts whatever `review-drafts` says.
+- Only the comment command reviews a draft whatever `review-drafts` says.
 - The example caller's `if:` already lets every opening of a draft through, so nothing else changes.
 - The caller must pin a release that has the `review-drafts` input. GitHub refuses to start a caller that passes an input the workflow does not have.
+- Releases before this rule reviewed a draft whenever the review agent was requested on it. A repository that relies on that, for example through a CODEOWNERS file, sets `review-drafts: true` to keep it when it moves its pin.
 
 #### Turning on Push reviews
 
@@ -278,7 +281,7 @@ Every trigger event works as for an organisation's repository, with the owner in
 
 - **Opened** and **Marked ready** review a pull request whose author is the owner. A pull request opened by the review agent is still reviewed, and drafts, bots' pull requests and forks are still skipped. With `review-drafts: true`, Opened reviews the owner's drafts too.
 - **Comment command**: the owner's comment whose first line starts with the default `@cipherstash-agent review`.
-- **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped.
+- **Requested reviewer**: the owner requests a review from `cipherstash-agent` in the Reviewers box. Forks, closed pull requests, and requests made by bots or by the review agent are still skipped, and so are drafts unless `review-drafts` is true.
 - **Push**, when the caller lists `synchronize` (see [Turning on Push reviews](#turning-on-push-reviews)): commits pushed to a pull request whose author is the owner, or the review agent. Drafts, closed pull requests, forks, and bots' pull requests and pushes are still skipped.
 
 The `trigger-events` input chooses among them as for any repository (see [Choosing the trigger events](#choosing-the-trigger-events)).
@@ -333,7 +336,7 @@ As for any caller, the comment command works only once this file is on the defau
 | `settle-minutes` | no | `5` | How many minutes a Push request waits for pushes to settle, a whole number from 0 (no wait) to 30. Any other value skips every Push request with `settle-check-failed`. On a private repository, each push holds a runner for the wait. |
 | `comment-command` | no | empty | The text that starts a comment command, such as `@project-helper inspect`. Empty keeps `@<review-agent> review`. See [Choosing the comment command](#choosing-the-comment-command). |
 | `trigger-events` | no | empty | The trigger events the repository accepts, a comma-separated list of `opened`, `marked-ready`, `comment-command`, `requested-reviewer` and `push`, matched ignoring spaces and case. Empty accepts every trigger event. A trigger event left out is skipped as `trigger-event-off`; a name that is not a trigger event skips every event as `trigger-events-invalid`. See [Choosing the trigger events](#choosing-the-trigger-events). |
-| `review-drafts` | no | `false` | Whether Opened reviews a draft when it is opened or reopened. `false` skips drafts as `draft`. A draft reviewed when it is opened is reviewed again when it is marked ready. See [Reviewing drafts when they are opened](#reviewing-drafts-when-they-are-opened). |
+| `review-drafts` | no | `false` | Whether Opened and Requested reviewer review a draft, when it is opened or reopened or when the review agent is requested on it. `false` skips drafts as `draft`. A draft reviewed before it is ready is reviewed again when it is marked ready. See [Reviewing drafts](#reviewing-drafts). |
 
 `CLAUDE_ROUTINE_TOKEN` is required.
 `CLAUDE_REVIEW_APP_PRIVATE_KEY` is needed for `team` authorization and not used with `owner` authorization.
@@ -394,7 +397,7 @@ One JSON object:
 | `comment_command` | Optional. The comment command the caller chose, from the `comment-command` input. Missing, not a string, or blank after trimming means `@<review_agent> review`. |
 | `trigger_events` | Optional. The trigger events the caller accepts, from the `trigger-events` input. Missing, not a string, or only spaces accepts every trigger event. |
 | `authorization` | Optional. `"team"` or `"owner"`, from the workflow's `authorization` input. Missing means `"team"`. |
-| `review_drafts` | Optional. `true` when Opened reviews drafts, from the workflow's `review-drafts` input. Anything else, or missing, means `false`. |
+| `review_drafts` | Optional. `true` when Opened and Requested reviewer review drafts, from the workflow's `review-drafts` input. Anything else, or missing, means `false`. |
 | `membership` | `null` before the membership lookup; after it, `"member"`, `"not-member"` or `"lookup-failed"`. Not read with `"owner"` authorization. |
 | `run_url` | Optional. The link to the workflow run that sends the request, either a run's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890`, or a run attempt's link, such as `https://github.com/cipherstash/example/actions/runs/1234567890/attempts/2`. The `decide` job sets the attempt's link from the runner's `GITHUB_SERVER_URL`, `GITHUB_REPOSITORY`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`. |
 
@@ -441,7 +444,7 @@ Exactly one of:
 | `comment-command-invalid` | A new pull request comment, when the `comment-command` input has a line break in it, so no comment can match it. The run shows an error. |
 | `not-a-command` | A new pull request comment whose first line is not a comment command. |
 | `closed` | The request is on a closed pull request, which includes a merged one. Checked before the requester checks, so no membership lookup is made. A comment is checked for the command first. For Push, also when the pull request was closed during the settle wait. |
-| `draft` | The pull request is a draft. Only Opened (when `review_drafts` is not `true`), Marked ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
+| `draft` | The pull request is a draft. Only Opened and Requested reviewer (when `review_drafts` is not `true`), Marked ready and Push skip drafts. For Push, also when the pull request was made a draft during the settle wait. |
 | `superseded` | Push only: a newer commit was pushed during the settle wait, so the newer push's own request goes on instead, unless it is itself skipped, such as a bot's push. Ends green. |
 | `diff-unchanged` | Push only: after the settle wait, the pull request adds and removes the same lines, at the same places, as at the commit the review agent's last review attestation names, such as after a clean rebase, a clean merge of the base branch or an empty commit. See [Unchanged pushes](#unchanged-pushes). Ends green. |
 | `settle-check-failed` | Push only: after the settle wait, whether the push was superseded could not be checked. GitHub could not be reached within 30 seconds, answered with an error status or a redirect, or gave an answer that is malformed or larger than 1 MiB; or the `settle-minutes` input is not a whole number from 0 to 30; or the `settle` job could not check out or run its step file. The request is not sent, and the run shows an error. |
@@ -634,7 +637,7 @@ If a newer push comes within that minute, the earlier push's run passes without 
 
 The test is skipped, and the `skipped` job says why in a notice, for:
 
-- drafts, when they are opened or reopened. Marking the draft ready for review, or requesting a review from `cipherstash-agent`, runs the test. The review workflow takes a requested reviewer on a draft, so the test does too.
+- drafts, when they are opened or reopened. Marking the draft ready for review, or requesting a review from `cipherstash-agent`, runs the test. The self-test calls the review workflow with `review-drafts: true`, so it reviews a draft on a requested reviewer, and the test does too.
 - pull requests from forks. GitHub gives them none of this repository's secrets, so the stub could not be called.
 - pull requests opened by bots, such as Dependabot. They get none of this repository's secrets either, and the review workflow skips their Opened and Marked ready requests.
 - pushes to a draft. The review workflow never reviews them. Marking the draft ready for review runs the test.
@@ -723,7 +726,7 @@ Each attempt looks only for a reply that names its own attempt's link, so a repl
 
 Pushing new commits to a ready pull request runs the self-test again, as a Push request, against the pushed commit. A comment command does not help here, because it tests `main`, not the pull request (see [Comment commands](#comment-commands)). To test a draft's latest commit, or to test the same commit again without pushing:
 
-- Request a review from `cipherstash-agent` in the pull request's Reviewers box. If it was requested before, use the re-request button next to its name. This works on drafts too.
+- Request a review from `cipherstash-agent` in the pull request's Reviewers box. If it was requested before, use the re-request button next to its name. This works on drafts too, because the self-test calls the review workflow with `review-drafts: true`.
 - Or mark the pull request as a draft, and then as ready for review again.
 
 GitHub does not let you request a review from a pull request's own author.

@@ -158,5 +158,83 @@ class GivenADraftOpened(unittest.TestCase):
         self.assertEqual(_yq(f"{inputs}.default").strip(), "false")
 
 
+# A team member's pull request, with the review agent requested by another team member, before the membership lookup:
+# the Requested reviewer event. Each step below sets whether the pull request is a draft.
+REQUESTED_REVIEWER_CASE = CASES / "requested-reviewer-looks-up-membership"
+
+
+class GivenAPullRequestOpenedWithTheReviewAgentRequested(unittest.TestCase):
+    """Follows one pull request through the events GitHub sends for it: opened with the review agent already in its
+    Reviewers box, the Requested reviewer request that comes with the opening, then, for a draft, marked ready. Its
+    author and requester are team members, so every decision that is not a skip, a lookup included, is one review."""
+
+    def reviews(self, draft, **env):
+        """The kinds of review the pull request gets, in order, from the decide step as the workflow writes it."""
+
+        def opened(event):
+            event.update(action="opened")
+            event.pop("requested_reviewer")
+            event.pop("sender")
+            agent = {"login": "cipherstash-agent", "type": "User"}
+            event["pull_request"].update(draft=draft, requested_reviewers=[agent])
+
+        def requested(event):
+            event["pull_request"].update(draft=draft)
+
+        def marked_ready(event):
+            event.update(action="ready_for_review")
+            event.pop("requested_reviewer")
+            event["pull_request"].update(draft=False)
+
+        edits = [opened, requested] + ([marked_ready] if draft else [])
+        decisions = [decide(self, REQUESTED_REVIEWER_CASE, "pull_request", edit=e, **env)["decision"] for e in edits]
+        return [edit.__name__ for edit, decision in zip(edits, decisions, strict=True) if decision != "skip"]
+
+    def test_a_ready_pull_request_gets_one_review_from_the_request(self):
+        self.assertEqual(self.reviews(draft=False), ["requested"])
+
+    def test_a_draft_gets_one_review_when_marked_ready(self):
+        self.assertEqual(self.reviews(draft=True), ["marked_ready"])
+
+    def test_with_review_drafts_a_draft_gets_one_review_from_the_request_and_one_when_marked_ready(self):
+        self.assertEqual(self.reviews(draft=True, REVIEW_DRAFTS="true"), ["requested", "marked_ready"])
+
+
+class TheDraftRuleDocsTest(unittest.TestCase):
+    """Where the docs say which trigger events review drafts: Opened and Requested reviewer follow review-drafts, and
+    only the comment command reviews a draft whatever it says."""
+
+    def test_the_readme_section_on_review_drafts_covers_requested_reviewer(self):
+        section = readme_after("#### Reviewing drafts")
+        if section is None:
+            self.fail("the README has no Reviewing drafts section")
+        section = section.split("\n#### ")[0]
+        self.assertIn("Opened and Requested reviewer skip drafts by default", section)
+        self.assertIn("Only the comment command reviews a draft whatever `review-drafts` says.", section)
+
+    def test_the_readme_says_requested_reviewer_follows_review_drafts(self):
+        section = readme_after(
+            "**Requested reviewer**: a team member requests a review from `cipherstash-agent` in a pull request's "
+            "Reviewers box."
+        )
+        if section is None:
+            self.fail("the README has no Requested reviewer section")
+        section = section.lstrip("\n").split("\n\n")[0]
+        self.assertNotIn("It works on drafts, because asking is explicit.", section)
+        self.assertIn("On a draft, it reviews only when the `review-drafts` input is true", section)
+
+    def test_the_draft_reason_names_requested_reviewer(self):
+        readme = README.read_text(encoding="utf-8")
+        self.assertIn(
+            "| `draft` | The pull request is a draft. Only Opened and Requested reviewer (when `review_drafts` is not "
+            "`true`)",
+            readme,
+        )
+
+    def test_the_input_description_covers_requested_reviewer(self):
+        description = _yq('.on.workflow_call.inputs."review-drafts".description')
+        self.assertIn("Whether Opened and Requested reviewer review a draft", description)
+
+
 if __name__ == "__main__":
     unittest.main()

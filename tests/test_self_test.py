@@ -252,6 +252,11 @@ class SelfTestWorkflowTest(unittest.TestCase):
                 with self.subTest(reviewer=reviewer, draft=draft):
                     self.assertEqual(jobs_run(event("review_requested", draft=draft, reviewer=reviewer)), {"review"})
 
+    def test_the_review_job_reviews_drafts_so_requesting_the_review_agent_on_a_draft_is_tested(self):
+        # Requested reviewer skips a draft unless review-drafts is true. The review job's condition lets through no
+        # other draft event the review workflow would review, except comment commands, which review drafts anyway.
+        self.assertEqual(value('.jobs.review.with."review-drafts"'), "true")
+
     def test_requesting_the_review_agent_on_a_fork_or_bots_pull_request_runs_only_the_skipped_job(self):
         for case in ({"fork": True}, {"author_type": "Bot"}, {"fork": True, "draft": True}):
             with self.subTest(**case):

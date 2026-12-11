@@ -5,11 +5,14 @@
 # Reviews a non-draft pull request when it is opened or reopened, or when a draft is marked ready for review, if its
 # author is a member of the @cipherstash/developers team. A pull request opened with cipherstash-agent already picked
 # in its Reviewers box gets one review, from its Requested reviewer request: the `if:` below drops the opening itself.
+# Once the pinned commit has the draft rule for Requested reviewer, a draft opened that way gets one review, when it is
+# marked ready, or two with `review-drafts: true` in `with:`: one when it is opened and one when it is marked ready.
 # If cipherstash-agent is requested after the pull request is created, such as by a CODEOWNERS file or
 # `gh pr create --reviewer`, it can still get two. A team member can also ask for a review, on drafts too, by
 # commenting on a pull request with a first line starting `@cipherstash-agent review`; the rest of the comment is
 # passed on as instructions, and the comment gets a 👀 reaction once the request is sent. A team member
-# can also request a review from cipherstash-agent in a pull request's Reviewers box, on drafts too. The rules live in
+# can also request a review from cipherstash-agent in a pull request's Reviewers box, on drafts only with
+# `review-drafts: true`, once the pinned commit has that rule. The rules live in
 # the shared workflow, pinned below by commit. Once the pinned commit has the `comment-command` input, a repository can
 # choose its own command, such as `@project-helper inspect`, with no change to the filter below (see the README). Once
 # the pinned commit has the `trigger-events` input, a repository can choose which trigger events it accepts, such as

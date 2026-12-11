@@ -27,9 +27,10 @@
 #     or with `@<review agent> review` when that input is empty, on drafts and forks too. The rest of the comment is
 #     passed on as instructions, and the comment gets a 👀 reaction once the request is sent. Comments by bots and by the
 #     review agent are skipped without a lookup, and so are commands on closed or merged pull requests.
-#   Requested reviewer: a team member requests a review from the review agent in a pull request's Reviewers box, on
-#     drafts too. Requests for anyone else or for a team are skipped, as are requests made by bots or the review agent
-#     (without a lookup), and requests on closed pull requests or forks.
+#   Requested reviewer: a team member requests a review from the review agent in a pull request's Reviewers box. A
+#     draft is skipped unless the `review-drafts` input is true, as for Opened. Requests for anyone else or for a team
+#     are skipped, as are requests made by bots or the review agent (without a lookup), and requests on closed pull
+#     requests or forks.
 #   Push: commits pushed to a pull request that is ready (not a draft), the pull_request event's synchronize action. A
 #     caller turns it on by listing synchronize, and by adding push to `trigger-events` if it sets that input. Pushes
 #     to closed pull requests and drafts, bots' pull requests, forks and deleted forks, and pushes made by bots are
@@ -81,7 +82,7 @@ on:
         type: string
         default: ""
       review-drafts:
-        description: Whether Opened reviews a draft when it is opened or reopened, under the same rules as any other opening. False (the default) skips drafts as `draft`. Marked ready, the comment command and Requested reviewer are not changed. A draft reviewed when it is opened is reviewed again when it is marked ready.
+        description: Whether Opened and Requested reviewer review a draft, when it is opened or reopened or when the review agent is requested on it, under their usual rules. False (the default) skips drafts as `draft`. Marked ready and the comment command are not changed. A draft reviewed before it is ready is reviewed again when it is marked ready.
         type: boolean
         required: false
         default: false
