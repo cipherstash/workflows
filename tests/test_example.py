@@ -66,13 +66,13 @@ class ExampleCallerTest(unittest.TestCase):
     def test_a_comment_on_a_plain_issue_starts_no_job(self):
         self.assertFalse(runs(comment_event(on_pull_request=False)))
 
-    def test_opening_with_the_review_agent_requested_starts_no_job(self):
-        # The pinned release, v1.0.0, has no review-agent-requested skip, so it would review both the opening and the
-        # Requested reviewer request GitHub sends with it. The Requested reviewer request starts the one review.
+    def test_opening_with_the_review_agent_requested_starts_the_job(self):
+        # The `if:` cannot see `trigger-events`, so the shared workflow decides: it skips the opening as
+        # review-agent-requested, or reviews it when the repository does not accept Requested reviewer.
         for requested in (["cipherstash-agent"], ["monalisa", "CipherStash-Agent"]):
             for draft in (False, True):
                 with self.subTest(requested=requested, draft=draft):
-                    self.assertFalse(runs(event("opened", draft=draft, requested=requested)))
+                    self.assertTrue(runs(event("opened", draft=draft, requested=requested)))
         self.assertTrue(runs(event("review_requested", reviewer="cipherstash-agent", requested=["cipherstash-agent"])))
 
     def test_opening_with_other_reviewers_or_marking_ready_with_the_agent_requested_starts_the_job(self):
