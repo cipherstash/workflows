@@ -5,6 +5,7 @@ release's commit, and opens the pin PR with the result.
 """
 
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,8 @@ COMMAND = ROOT / ".github" / "scripts" / "pin_release.py"
 CALLERS = (EXAMPLE.relative_to(ROOT), OWN_CALLER.relative_to(ROOT))
 SHA = "0123456789abcdef0123456789abcdef01234567"
 WORKFLOW = "cipherstash/workflows/.github/workflows/claude-review.yml"
-USES = f"{WORKFLOW}@38f13f4210ddc6e81d4e8ac69011ceb1069880c6 # v1.0.0"
+# The callers' `uses:` line, whichever release they pin now, since each pin PR changes it.
+USES_LINE = re.compile(rf"^    uses: {re.escape(WORKFLOW)}@([0-9a-f]{{40}}) # v\S+\n", re.MULTILINE)
 
 
 class PinReleaseTest(unittest.TestCase):
@@ -38,6 +40,12 @@ class PinReleaseTest(unittest.TestCase):
             [sys.executable, str(COMMAND), *args], cwd=self.root, capture_output=True, text=True, check=False
         )
 
+    def uses_line(self, caller):
+        """The one match of the caller's `uses:` line, before the pin update."""
+        found = list(USES_LINE.finditer(self.before[caller].decode()))
+        self.assertEqual(len(found), 1, f"want one `uses:` line in {caller}")
+        return found[0]
+
     def assertUnchanged(self):
         for caller in CALLERS:
             self.assertEqual(self.read(caller), self.before[caller], f"{caller} changed")
@@ -55,7 +63,7 @@ class PinReleaseTest(unittest.TestCase):
             with self.subTest(caller=str(caller)):
                 text = self.read(caller).decode()
                 self.assertIn(f"    uses: {WORKFLOW}@{SHA} # v2.0.0\n", text)
-                self.assertNotIn("38f13f42", text)
+                self.assertNotIn(self.uses_line(caller).group(1), text)
                 self.assertEqual(_yq(".jobs.review.uses", self.root / caller).strip(), f"{WORKFLOW}@{SHA}")
 
     def test_changes_nothing_but_the_uses_line(self):
@@ -82,14 +90,15 @@ class PinReleaseTest(unittest.TestCase):
 
     def test_refuses_a_caller_with_no_uses_line_and_changes_neither(self):
         caller = CALLERS[1]
-        text = self.before[caller].decode().replace(f"    uses: {USES}\n", "")
+        text = self.before[caller].decode().replace(self.uses_line(caller).group(), "")
         (self.root / caller).write_text(text)
         self.before[caller] = self.read(caller)
         self.assertRefuses(self.run_pin("2.0.0", SHA), str(caller), "found 0")
 
     def test_refuses_a_caller_with_two_uses_lines_and_changes_neither(self):
         caller = CALLERS[0]
-        text = self.before[caller].decode().replace(f"    uses: {USES}\n", f"    uses: {USES}\n    uses: {USES}\n")
+        line = self.uses_line(caller).group()
+        text = self.before[caller].decode().replace(line, line * 2)
         (self.root / caller).write_text(text)
         self.before[caller] = self.read(caller)
         self.assertRefuses(self.run_pin("2.0.0", SHA), str(caller), "found 2")
